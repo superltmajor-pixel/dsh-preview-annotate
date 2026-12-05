@@ -1,0 +1,66 @@
+{
+  "name": "dsh-preview-annotate",
+  "version": "0.3.10",
+  "type": "module",
+  "description": "Quote text, request visual edits, and follow the latest file request from the DeepSeek Harness sidebar preview.",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./icon": "./icon.svg",
+    "./locale/*.json": "./locale/*.json"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
+    "LICENSE",
+    "locale/*.json",
+    "tests/*.test.mjs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-sidebar-documentpreview",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-sidebar-right"
+      ]
+    }
+  },
+  "author": "superltmajor-pixel",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/superltmajor-pixel/dsh-preview-annotate.git"
+  },
+  "homepage": "https://github.com/superltmajor-pixel/dsh-preview-annotate#readme",
+  "bugs": {
+    "url": "https://github.com/superltmajor-pixel/dsh-preview-annotate/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "sidebar",
+    "file-preview",
+    "annotation",
+    "pdf",
+    "visual-feedback"
+  ],
+  "engines": {
+    "dsh": "0.2.2-rc.5"
+  },
+  "publishConfig": {
+    "access": "public",
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "test": "node --check client.js && node --test tests/*.test.mjs"
+  }
+}

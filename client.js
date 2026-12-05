@@ -1,0 +1,1487 @@
+// Send text quotes and visual change requests from the file preview to the draft.
+//
+// The official preview owns file IO, paging, rendering and errors. Both
+// actions use native inputActions. The expanded sidebar reuses the main chat
+// and composer in place, keeping the preview's tab and scroll state alive.
+window.__ModuleLoader__.load({
+  id: 'dsh-preview-annotate',
+  factory(require) {
+    'use strict';
+    const React = require('react');
+    const h = React.createElement;
+
+    const ENTRY_ID = 'local-annotate-quote';
+    const SLOT = 'sidebar.right.tab.document.actions';
+    // Keep very large selections from flooding the composer.
+    const MAX_QUOTE = 4000;
+    const DRAFT_ADDED = 'ann-preview-draft-added';
+    const REQUEST_OPENED = 'ann-request-file-opened';
+    const REQUEST_NODE = 'local-annotate-change-request';
+
+    const CSS = `
+.ann-change-button,.ann-change-form button{
+  border:1px solid var(--dsw-alias-border-l2);border-radius:var(--dsw-radius-sm,6px);
+  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);
+  padding:4px 8px;font:inherit;font-size:12px;white-space:nowrap;cursor:pointer;
+}
+.ann-change-button:hover,.ann-change-form button:hover{background:var(--dsw-alias-bg-layer-2)}
+.ann-change-button[aria-pressed=true]{border-color:var(--dsw-alias-brand-primary)}
+.ann-change-layer{position:fixed;z-index:2147483000;cursor:crosshair;touch-action:none;user-select:none}
+.ann-change-hint{
+  position:absolute;left:50%;top:8px;transform:translateX(-50%);pointer-events:none;
+  white-space:nowrap;border-radius:6px;padding:5px 9px;font-size:12px;
+  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);
+}
+.ann-change-box{
+  position:fixed;box-sizing:border-box;z-index:2147483000;pointer-events:none;
+  border:2px solid #fff;
+  box-shadow:0 0 0 2px #111;
+  background:rgb(0 0 0 / 8%);
+}
+.ann-change-form{
+  position:fixed;z-index:2147483001;box-sizing:border-box;width:min(320px,calc(100vw - 16px));
+  display:grid;gap:8px;padding:10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l2);
+  box-shadow:0 6px 18px #0004;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);
+  font-size:12px;
+}
+.ann-change-form textarea{box-sizing:border-box;width:100%;min-height:65px;resize:vertical;font:inherit;
+  padding:7px;border:1px solid var(--dsw-alias-border-l2);border-radius:6px;
+  color:inherit;background:var(--dsw-alias-bg-layer-2)}
+.ann-change-form footer{display:flex;justify-content:space-between;gap:8px}
+.ann-change-form button:disabled{opacity:.5;cursor:default}
+.ann-change-form button[type=submit]{border-color:var(--dsw-alias-brand-primary)}
+.ann-request-card{
+  display:inline-grid;vertical-align:top;text-align:start;gap:8px;max-width:100%;min-width:0;
+  padding:9px 11px;border:1px solid var(--dsw-alias-border-l2);border-radius:9px;
+  background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);
+}
+.ann-request-file{min-width:0;overflow-wrap:anywhere;font-size:13px;font-weight:600;color:inherit}
+.ann-request-file:where(a){text-decoration:underline;text-underline-offset:3px;cursor:pointer}
+.ann-request-file:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.ann-request-image{display:block;max-width:min(100%,240px);max-height:140px;object-fit:contain;object-position:left;border-radius:5px}
+.ann-request-unavailable{color:var(--dsw-alias-label-secondary);font-size:12px;white-space:normal}
+.ann-request-note{min-width:0;white-space:pre-wrap;overflow-wrap:anywhere}
+.ann-quote-action{
+  position:fixed;z-index:2147483000;transform:translateX(-50%);height:30px;
+  padding:0 11px;border:1px solid var(--dsw-alias-border-l1);border-radius:999px;
+  background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-2));color:var(--dsw-alias-label-primary);
+  box-shadow:0 2px 8px #0003;font:inherit;font-size:13px;white-space:nowrap;cursor:pointer;
+}
+.ann-quote-action:hover{background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-layer-2))}
+.ann-quote-action:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.ann-toast{position:fixed;z-index:2147483001;max-width:320px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-2));border:1px solid var(--dsw-alias-border-l1);box-shadow:0 6px 18px rgba(0,0,0,.24);font-size:12px;color:var(--dsw-alias-label-primary);pointer-events:none}
+[data-phase=hero]:has([data-ann-expanded-composer], [data-ann-expanded-chat], .ann-composer-restore){isolation:auto}
+/* The transcript fade otherwise clips fixed descendants at the original column edge. */
+[data-conversation-scroll]:has(> [data-ann-expanded-composer]){mask-image:none!important}
+[data-composer-seat][data-ann-expanded-composer]{
+  position:fixed!important;z-index:45!important;
+  inset:auto var(--ann-frame-right) calc(var(--ann-frame-bottom) + 4px) var(--ann-frame-left)!important;
+  width:min(760px,calc(100% - var(--ann-frame-left) - var(--ann-frame-right) - 24px));
+  min-height:0!important;margin:0 auto!important;align-items:stretch;
+  --dsh-composer-card-max-width:100%;--dsh-composer-side-clearance:0px;
+  --dsh-composer-text-max-height:min(336px,35vh);
+  background:none!important;pointer-events:none;
+}
+[data-ann-expanded-composer] :is([data-composer-card], [data-minimalui-todo-owner], [data-composer-dock] > *, button, [role=button], a){pointer-events:auto}
+.ann-activity-dock:empty{display:none!important}
+.ann-file-activity{
+  min-width:0;overflow:hidden;pointer-events:auto;
+  color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+  border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-md,10px);
+  font:inherit;font-size:13px;line-height:1.45;
+}
+.ann-file-activity summary{
+  display:flex;align-items:center;gap:10px;list-style:none;cursor:pointer;padding:6px 12px;min-height:22px;
+}
+.ann-file-activity summary::-webkit-details-marker{display:none}
+.ann-file-activity summary:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.ann-file-activity summary:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:-2px}
+.ann-file-activity summary::after{
+  content:'';width:6px;height:6px;margin:0 2px 3px auto;border:solid var(--dsw-alias-label-secondary);border-width:0 1px 1px 0;
+  transform:rotate(45deg);flex:none;
+}
+.ann-file-activity[open] summary::after{transform:rotate(225deg);margin-block:3px 0}
+.ann-activity-state{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-weight:600}
+.ann-activity-state::before{content:'';width:6px;height:6px;border-radius:50%;background:var(--dsw-alias-label-tertiary,currentColor)}
+.ann-file-activity:is([data-state=running],[data-state=waiting]) .ann-activity-state::before{
+  background:var(--dsw-alias-brand-primary,currentColor);
+}
+.ann-activity-note{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--dsw-alias-label-secondary)}
+.ann-file-activity[open] .ann-activity-note{display:none}
+.ann-activity-body{max-height:min(350px,38vh);overflow:auto;overscroll-behavior:contain;padding:0 12px 12px}
+.ann-activity-request{margin:0;color:var(--dsw-alias-label-secondary);white-space:pre-wrap;overflow-wrap:anywhere}
+.ann-activity-main,.ann-activity-earlier{
+  margin-top:10px;padding-top:10px;border-top:1px solid var(--dsw-alias-border-l3);
+}
+.ann-activity-heading{margin:0 0 5px;color:var(--dsw-alias-label-secondary);font-size:12px;font-weight:600}
+.ann-activity-prose{max-width:42rem;font-size:14px;line-height:1.65;overflow-wrap:anywhere}
+.ann-activity-prose :where(p,ul,ol,pre){margin:0}
+.ann-activity-prose > * + *{margin-top:8px}
+.ann-activity-prose p{white-space:pre-wrap}
+.ann-activity-prose :is(ul,ol){padding-inline-start:1.4em}
+.ann-activity-prose li + li{margin-top:3px}
+.ann-activity-prose code{font-size:.91em;background:var(--dsw-alias-bg-layer-1);border-radius:4px;padding:1px 4px}
+.ann-activity-prose pre{overflow:auto;padding:6px 8px;background:var(--dsw-alias-bg-layer-1);border-radius:6px}
+.ann-activity-prose pre code{padding:0;background:none}
+.ann-activity-earlier .ann-activity-prose,.ann-activity-tool{color:var(--dsw-alias-label-secondary);font-size:13px}
+.ann-activity-tool{margin:8px 0 0;overflow-wrap:anywhere}
+.ann-activity-question{
+  margin-top:8px;padding:3px 8px;border:1px solid var(--dsw-alias-border-l3);border-radius:var(--dsw-radius-sm,6px);
+  background:transparent;color:inherit;font:inherit;cursor:pointer;
+}
+.ann-activity-question:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.ann-activity-question:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}
+[data-ann-expanded-composer] [data-composer-card]{
+  box-shadow:0 8px 28px color-mix(in srgb,#000 26%,transparent),0 0 0 1px var(--dsw-alias-border-l3);
+}
+[data-composer-seat][data-ann-minimized-composer]{display:none!important}
+/* The preview is the reading surface, so a click there steps the composer down instead of
+   jumping to the icon: first this bar, then the icon. The clamp keeps a draft from holding
+   the bar open after the fold animation hands over to it. */
+[data-composer-seat][data-ann-expanded-composer][data-ann-tucked-composer] [data-composer-card] > :is([data-composer-input], :has([data-composer-input])){
+  max-height:0!important;min-height:0!important;padding-block:0!important;overflow:hidden!important;
+}
+@keyframes ann-composer-in{from{opacity:0;transform:translateY(8px) scale(.95)}}
+@keyframes ann-composer-out{to{opacity:0;transform:translateY(8px) scale(.95)}}
+@keyframes ann-restore-in{from{opacity:0;transform:scale(.8)}}
+[data-composer-seat][data-ann-expanded-composer]{
+  transform-origin:right bottom;
+  animation:ann-composer-in 180ms cubic-bezier(.2,.8,.2,1);
+}
+[data-composer-seat][data-ann-expanded-composer][data-ann-hiding-composer]{
+  animation:ann-composer-out 180ms cubic-bezier(.4,0,.2,1) forwards;
+  pointer-events:none;
+}
+.ann-composer-restore{
+  animation:ann-restore-in 160ms cubic-bezier(.2,.8,.2,1);
+  display:grid;place-items:center;padding:0;cursor:pointer;pointer-events:auto;
+  position:fixed;z-index:45;right:calc(var(--ann-frame-right) + 16px);bottom:calc(var(--ann-frame-bottom) + 16px);
+  width:42px;height:42px;border-radius:var(--dsw-radius-lg,12px);border:1px solid var(--dsw-alias-border-l1);
+  color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
+  box-shadow:0 2px 8px #0003;
+}
+@media (prefers-reduced-motion:reduce){
+  [data-composer-seat][data-ann-expanded-composer],
+  [data-composer-seat][data-ann-expanded-composer][data-ann-hiding-composer],
+  .ann-composer-restore{animation:none}
+}
+.ann-composer-restore:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.ann-composer-restore:hover{background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-layer-2))}
+.ann-composer-restore::before{content:'';width:16px;height:13px;box-sizing:border-box;border:1.5px solid currentColor;border-radius:5px 5px 5px 1px}
+[data-conversation-content][data-ann-expanded-chat]{
+  position:fixed;z-index:45;
+  inset:var(--ann-frame-top) var(--ann-frame-right) var(--ann-frame-bottom) var(--ann-frame-left);
+  background:var(--dsw-alias-bg-base);
+  --dsh-conversation-column-width:calc(100vw - var(--ann-frame-left) - var(--ann-frame-right));
+}
+[data-ann-expanded-panel] [data-dockkit-host=dock] [data-dockkit-pane] > :is([data-dockkit-strip], :has(> [data-dockkit-strip])) + div{visibility:hidden;interactivity:inert}
+[data-ann-expanded-panel] [data-dockkit-host=dock] [data-dockkit-tab][aria-selected=true]:not(:hover){background:transparent;color:var(--dsw-alias-label-secondary)}
+.ann-chat-tab{
+  flex:0 1 auto;min-width:0;max-width:clamp(72px,20vw,210px);height:28px;
+  display:inline-flex;align-items:center;gap:7px;align-self:center;
+  margin-inline-end:4px;padding:0 9px;border:0;border-radius:var(--dsw-radius-sm,6px);
+  background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;
+  text-align:start;cursor:pointer;-webkit-app-region:no-drag;
+}
+.ann-chat-tab:is(:hover,:focus-visible){background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}
+.ann-chat-tab[aria-pressed=true]{background:var(--dsw-alias-markdown-tag);color:var(--dsw-alias-label-primary)}
+.ann-chat-tab:focus-visible{outline:1px solid var(--dsw-alias-brand-primary);outline-offset:-1px}
+.ann-chat-tab::before{content:'';flex:none;width:12px;height:10px;box-sizing:border-box;border:1px solid currentColor;border-radius:4px 4px 4px 1px}
+.ann-chat-tab > span{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+`;
+
+    function installStyle() {
+      const head = document.head;
+      const style = head.querySelector('style[data-annotate]') ?? document.createElement('style');
+      style.setAttribute('data-annotate', '');
+      style.textContent = CSS;
+      if (!style.isConnected) head.appendChild(style);
+      return () => style.remove();
+    }
+
+    /** Line endings and stray spaces would travel into the sent message. */
+    function normalize(text) {
+      return String(text === null || text === undefined ? '' : text)
+        .replace(/\r\n?/gu, '\n')
+        .replace(/\u00a0/gu, ' ')
+        .trim();
+    }
+
+    function previewSelection(anchor, view) {
+      const frame = anchor?.closest('[data-textpreview-url]');
+      const body = frame?.querySelector('[data-textpreview-body]');
+      const selection = view.getSelection();
+      if (!body || frame.closest(HIDDEN_REGION) || !selection?.rangeCount || selection.isCollapsed) return null;
+      const range = selection.getRangeAt(0);
+      if (!body.contains(range.startContainer) || !body.contains(range.endContainer)) return null;
+      const text = normalize(selection.toString());
+      if (!text) return null;
+
+      const bounds = body.getBoundingClientRect();
+      const rect = Array.from(range.getClientRects()).find(rect => rect.width > 0 && rect.height > 0
+        && rect.bottom > Math.max(bounds.top, 0) && rect.top < Math.min(bounds.bottom, view.innerHeight)
+        && rect.right > Math.max(bounds.left, 0) && rect.left < Math.min(bounds.right, view.innerWidth));
+      if (!rect || view.getComputedStyle(body).visibility !== 'visible') return null;
+      const left = Math.max(48, Math.min(view.innerWidth - 48,
+        (Math.max(rect.left, bounds.left) + Math.min(rect.right, bounds.right)) / 2));
+      const top = rect.top >= Math.max(bounds.top, 0) + 36
+        ? rect.top - 36
+        : Math.min(view.innerHeight - 34, rect.bottom + 6);
+      return { text: text.slice(0, MAX_QUOTE), truncated: text.length > MAX_QUOTE, left, top };
+    }
+
+    function previewPath(anchor, absolutePath) {
+      return absolutePath || anchor?.closest('[data-textpreview-url]')?.querySelector('[data-textpreview-path]')?.textContent || '';
+    }
+
+    function attributionOf(anchor, absolutePath) {
+      const path = previewPath(anchor, absolutePath);
+      return path ? '（文件：' + path + '）' : '';
+    }
+
+    function AnnotateAction({ absolutePath, inputActions }) {
+      const anchor = React.useRef(null);
+      const action = React.useRef(null);
+      const [quote, setQuote] = React.useState(null);
+      const [notice, setNotice] = React.useState(null);
+
+      React.useEffect(() => {
+        let frame = 0;
+        let selecting = false;
+        const doc = window.document;
+        const schedule = () => {
+          if (selecting || frame) return;
+          frame = window.requestAnimationFrame(() => {
+            frame = 0;
+            if (!selecting) setQuote(previewSelection(anchor.current, window));
+          });
+        };
+        const onPointerDown = event => {
+          if (action.current?.contains(event.target) || !event.isPrimary) return;
+          selecting = true;
+          setQuote(null);
+        };
+        const onPointerEnd = event => {
+          if (!event.isPrimary || !selecting) return;
+          selecting = false;
+          schedule();
+        };
+        const onKeyDown = event => {
+          if (event.key === 'Escape') {
+            window.cancelAnimationFrame(frame);
+            frame = 0;
+            setQuote(null);
+          }
+        };
+        doc.addEventListener('selectionchange', schedule);
+        doc.addEventListener('pointerdown', onPointerDown, true);
+        window.addEventListener('pointerup', onPointerEnd, true);
+        window.addEventListener('pointercancel', onPointerEnd, true);
+        doc.addEventListener('keydown', onKeyDown, true);
+        window.addEventListener('scroll', schedule, true);
+        window.addEventListener('resize', schedule);
+        return () => {
+          window.cancelAnimationFrame(frame);
+          doc.removeEventListener('selectionchange', schedule);
+          doc.removeEventListener('pointerdown', onPointerDown, true);
+          window.removeEventListener('pointerup', onPointerEnd, true);
+          window.removeEventListener('pointercancel', onPointerEnd, true);
+          doc.removeEventListener('keydown', onKeyDown, true);
+          window.removeEventListener('scroll', schedule, true);
+          window.removeEventListener('resize', schedule);
+        };
+      }, []);
+
+      React.useEffect(() => {
+        if (!notice) return;
+        const timer = window.setTimeout(() => setNotice(null), 2800);
+        return () => window.clearTimeout(timer);
+      }, [notice]);
+
+      async function insert() {
+        if (!quote) return;
+        const from = anchor.current;
+        const attribution = attributionOf(from, absolutePath);
+        const text = attribution ? quote.text + '\n\n' + attribution : quote.text;
+        const summary = attribution ? { label: '', title: '', body: quote.text } : undefined;
+        const notify = text => setNotice({ text, top: quote.top, left: quote.left });
+        setQuote(null);
+        let inserted = false;
+        try {
+          inserted = inputActions?.insertQuote?.(text, summary) === true;
+        } catch {
+          // The host can refuse a write while the current message is being sent.
+        }
+        if (!inserted) {
+          try {
+            const lines = text.split('\n').map(line => line ? '> ' + line : '>');
+            await window.navigator.clipboard.writeText(lines.join('\n'));
+            notify(quote.truncated ? '已复制引用的前 4000 字，可粘贴到输入框' : '引用已复制，可粘贴到输入框');
+          } catch {
+            notify('暂时无法加入引用，请稍后重试');
+          }
+          return;
+        }
+
+        if (previewSelection(from, window)) window.getSelection()?.removeAllRanges();
+        from?.dispatchEvent(new CustomEvent(DRAFT_ADDED, { bubbles: true }));
+        if (quote.truncated) notify('已引用前 4000 字');
+      }
+
+      return h(React.Fragment, null,
+        h('span', { ref: anchor, hidden: true, 'data-ann-file-anchor': absolutePath ?? '' }),
+        quote && h('button', {
+          ref: action,
+          type: 'button',
+          className: 'ann-quote-action',
+          style: { top: quote.top, left: quote.left },
+          onMouseDown: event => event.preventDefault(),
+          onClick: insert,
+        }, '引用文本'),
+        notice && h('span', {
+          className: 'ann-toast',
+          role: 'status',
+          style: { top: notice.top, left: notice.left },
+        }, notice.text));
+    }
+
+    const VISUAL_ELEMENT = 'img, svg, canvas, video, button, [role="img"], [role="button"]';
+
+    function visualSurface(frame) {
+      if (!frame) return null;
+      const body = frame.querySelector('[data-textpreview-body]');
+      if (!body || frame.dataset.textpreviewState === 'unsupported') return null;
+      const candidates = `:is(${VISUAL_ELEMENT}):not([data-textpreview-failed] *)`;
+      return body.querySelector('iframe[data-html-preview]') ?? (body.querySelector(candidates) ? body : null);
+    }
+
+    function visibleBounds(surface) {
+      const rect = surface.getBoundingClientRect();
+      const clip = surface.closest('[data-textpreview-body]')?.getBoundingClientRect() ?? rect;
+      const left = Math.max(0, rect.left, clip.left);
+      const top = Math.max(0, rect.top, clip.top);
+      const right = Math.min(window.innerWidth, rect.right, clip.right);
+      const bottom = Math.min(window.innerHeight, rect.bottom, clip.bottom);
+      return { left, top, width: right - left, height: bottom - top };
+    }
+
+    function areaBetween(start, end) {
+      return {
+        left: Math.min(start.x, end.x), top: Math.min(start.y, end.y),
+        width: Math.abs(end.x - start.x), height: Math.abs(end.y - start.y),
+      };
+    }
+
+    function visualLabel(element) {
+      const name = element.getAttribute('aria-label') || element.getAttribute('alt') || element.getAttribute('title');
+      return element.localName + (element.id ? '#' + window.CSS.escape(element.id) : '')
+        + (name ? '（' + normalize(name).replace(/\s+/gu, ' ').slice(0, 100) + '）' : '');
+    }
+
+    function intersection(a, b) {
+      const left = Math.max(a.left, b.left), top = Math.max(a.top, b.top);
+      const width = Math.min(a.left + a.width, b.left + b.width) - left;
+      const height = Math.min(a.top + a.height, b.top + b.height) - top;
+      return width > 0 && height > 0 ? { left, top, width, height } : null;
+    }
+
+    function pdfLocations(matches, area) {
+      const pages = new Map();
+      for (const canvas of matches) {
+        if (!canvas.matches('canvas') || getComputedStyle(canvas).visibility !== 'visible') continue;
+        const page = canvas.closest('[data-pdf-page]');
+        if (page) pages.set(page, canvas);
+      }
+      return Array.from(pages).flatMap(([page, canvas]) => {
+        const bounds = canvas.getBoundingClientRect();
+        const part = intersection(bounds, area);
+        if (!part) return [];
+        const x = Math.round((part.left - bounds.left) / bounds.width * 1000) / 10;
+        const y = Math.round((part.top - bounds.top) / bounds.height * 1000) / 10;
+        const w = Math.round(part.width / bounds.width * 1000) / 10;
+        const h = Math.round(part.height / bounds.height * 1000) / 10;
+        return [`第 ${page.dataset.pdfPage} 页（距页面左 ${x}%，上 ${y}%，宽 ${w}%，高 ${h}%）`];
+      });
+    }
+
+    async function cropPreview(area, matches) {
+      try {
+        const canvas = document.createElement('canvas');
+        const scale = Math.min(2, 480 / area.width, 280 / area.height);
+        canvas.width = Math.max(1, Math.round(area.width * scale));
+        canvas.height = Math.max(1, Math.round(area.height * scale));
+        const context = canvas.getContext('2d');
+        if (!context) return null;
+        let drawn = false;
+        for (const element of matches) {
+          if (!element.matches('canvas, img') || getComputedStyle(element).visibility !== 'visible') continue;
+          const bounds = element.getBoundingClientRect();
+          const part = intersection(bounds, area);
+          const width = element.naturalWidth ?? element.width;
+          const height = element.naturalHeight ?? element.height;
+          if (!part || !width || !height) continue;
+          const dx = (part.left - area.left) * scale, dy = (part.top - area.top) * scale;
+          if (element.closest('[data-pdf-page]')) {
+            context.fillStyle = '#fff';
+            context.fillRect(dx, dy, part.width * scale, part.height * scale);
+          }
+          context.drawImage(element, (part.left - bounds.left) * width / bounds.width,
+            (part.top - bounds.top) * height / bounds.height, part.width * width / bounds.width,
+            part.height * height / bounds.height, dx, dy, part.width * scale, part.height * scale);
+          drawn = true;
+        }
+        if (drawn) return await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+      } catch {
+        // A protected or unloaded preview can still be referenced by its coordinates.
+      }
+      return null;
+    }
+
+    function thumbnailRequest(mode, operation) {
+      return new Promise((resolve, reject) => {
+        const open = indexedDB.open('dsh-annotate', 1);
+        let blocked = false;
+        open.onupgradeneeded = () => open.result.createObjectStore('thumbnails');
+        open.onerror = () => reject(open.error);
+        open.onblocked = () => { blocked = true; reject(new Error('Thumbnail storage is busy')); };
+        open.onsuccess = () => {
+          const db = open.result;
+          if (blocked) { db.close(); return; }
+          try {
+            const tx = db.transaction('thumbnails', mode);
+            const request = operation(tx.objectStore('thumbnails'));
+            tx.oncomplete = () => { db.close(); resolve(request.result); };
+            tx.onabort = () => { db.close(); reject(tx.error); };
+          } catch (error) {
+            db.close();
+            reject(error);
+          }
+        };
+      });
+    }
+
+    const requestHeader = /^(?<quoted>>[ \t]?)?请求修改 \[(?<id>[0-9a-f]{32})\][ \t]*\r?\n/gm;
+    const requestFields = /^文件：([^\n]+)\n预览选区：左 -?\d+px，上 -?\d+px，宽 \d+px，高 \d+px（预览 \d+ × \d+px）\n(?:页面定位：[^\n]+\n)?(?:选中元素：[^\n]+\n)?修改要求：([\s\S]+)$/;
+    const requestRule = {
+      id: REQUEST_NODE,
+      order: -20,
+      match(text, from) {
+        requestHeader.lastIndex = from;
+        for (let header; (header = requestHeader.exec(text));) {
+          const { id, quoted } = header.groups;
+          const prefix = quoted ? '>[ \\t]?' : '';
+          const closing = new RegExp('^' + prefix + '请求修改结束 \\[' + id + '\\][ \\t]*(?=\\r?$)', 'gm');
+          closing.lastIndex = requestHeader.lastIndex;
+          const end = closing.exec(text);
+          if (!end) continue;
+          const lines = text.slice(requestHeader.lastIndex, end.index).split(/\r?\n/);
+          lines.pop();
+          if (quoted && !lines.every(line => line.startsWith('>'))) continue;
+          const body = quoted ? lines.map(line => line.replace(/^>[ \t]?/, '')) : lines;
+          const fields = requestFields.exec(body.join('\n'));
+          if (fields) return { id: REQUEST_NODE, start: header.index, end: closing.lastIndex,
+            data: { thumbnailId: id, path: fields[1], note: fields[2] } };
+        }
+        // Earlier releases emitted a single unframed request. Only interpret that exact message shape.
+        const legacy = /^(?:\r?\n)?请求修改\r?\n/.exec(text);
+        if (!legacy) return undefined;
+        const start = legacy[0].indexOf('请求修改');
+        if (from > start) return undefined;
+        const fields = requestFields.exec(text.slice(legacy[0].length).replaceAll('\r\n', '\n').trimEnd());
+        if (fields) return { id: REQUEST_NODE, start, end: text.length, data: { path: fields[1], note: fields[2] } };
+      },
+    };
+
+    function activityPath(path) {
+      const clean = (path ?? '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+      return /^(?:[a-z]:\/|\/\/)/i.test(clean) ? clean.toLowerCase() : clean;
+    }
+
+    function activityText(content) {
+      if (typeof content === 'string') return content;
+      return (content ?? []).filter(block => block.type === 'text').map(block => block.text).join('');
+    }
+
+    function fileRequests(text) {
+      const requests = [];
+      let ordinary = '';
+      let cursor = 0;
+      for (let frame; (frame = requestRule.match(text, cursor)); cursor = frame.end) {
+        ordinary += text.slice(cursor, frame.start) + ' '.repeat(frame.end - frame.start);
+        requests.push({ ...frame.data, offset: frame.start });
+      }
+      ordinary += text.slice(cursor);
+      const quoted = /^(?:>[^\n]*(?:\n|$))+/gm;
+      const note = normalize(ordinary.replace(quoted, ''));
+      for (const block of ordinary.matchAll(quoted)) {
+        const lines = block[0].trimEnd().split(/\r?\n/).map(line => line.replace(/^>[ \t]?/, ''));
+        const path = /^（文件：(.+)）$/.exec(lines.pop())?.[1];
+        if (path) requests.push({ path, note: note || normalize(lines.join('\n')), offset: block.index });
+      }
+      return requests.sort((left, right) => left.offset - right.offset);
+    }
+
+    function isHumanInput(node) {
+      return node?.kind === 'user' || node?.kind === 'steering';
+    }
+
+    function latestFileInput(chat, path) {
+      let latest;
+      for (const key of chat.order) {
+        const node = chat.nodes.get(key);
+        if (!isHumanInput(node) || (latest && node.anchorSeq < latest.node.anchorSeq)) continue;
+        const request = fileRequests(activityText(node.data.content)).findLast(item => activityPath(item.path) === path);
+        if (request) latest = { node, request };
+      }
+      return latest;
+    }
+
+    function queuedFileInput(inbox, submissions, path, delivered) {
+      const since = delivered?.time ?? 0;
+      const rpcId = delivered?.source?.rpcId;
+      let latest;
+      function consider(content, id, time) {
+        if (id === rpcId || (time != null && time < (latest?.time ?? since))) return;
+        const request = fileRequests(activityText(content)).findLast(item => activityPath(item.path) === path);
+        if (request) latest = { request, id, time };
+      }
+      // The durable inbox exposes lane order but no timestamps. New local submissions do have a time.
+      for (const lane of ['next-turn', 'next-step']) {
+        for (const item of inbox?.[lane] ?? []) {
+          if (item.source?.kind === 'user' && item.id !== delivered?.messageId) {
+            consider(item.content, item.source.rpcId ?? item.id);
+          }
+        }
+      }
+      for (const item of submissions) consider(item.text, item.requestId, item.time);
+      return latest;
+    }
+
+    function fileActivity(chat, path, current, inbox, submissions, interaction) {
+      const node = current && (chat.nodes.get(current.node.key) ?? current.node);
+      const queued = queuedFileInput(inbox, submissions, path, node?.data);
+      if (queued) return { key: queued.id, note: queued.request.note, state: 'queued' };
+      if (!node) return null;
+      const { request } = current;
+      const turnId = node.location?.turn?.turn;
+      const turn = chat.timeline.turns.get(turnId);
+      const key = node.data.source?.rpcId ?? node.key;
+      const base = { key, note: request.note };
+      if (!turn) return { ...base, state: 'queued' };
+      const nodes = chat.locations.getTurn(turnId).map(key => chat.nodes.get(key));
+      const step = node.location?.step?.step;
+      // The host may deliver several human inputs to the same Agent step.
+      const cutoff = nodes.find(entry => isHumanInput(entry) && entry.anchorSeq > node.anchorSeq
+        && (step == null || entry.location?.step?.step !== step))?.anchorSeq ?? Infinity;
+      const relevant = nodes.filter(entry => entry && entry.anchorSeq > node.anchorSeq && entry.anchorSeq < cutoff);
+      const replies = relevant.filter(entry => entry.kind === 'assistant-step').map(entry => entry.data.blocks
+        .filter(block => block.kind === 'text').map(block => block.text).join('\n').trim()).filter(Boolean).slice(-2);
+      const tools = relevant.filter(entry => entry.kind === 'tool-call').map(entry => entry.data.root);
+      const ownsInteraction = interaction?.callId && tools.some(tool => tool.callId === interaction.callId);
+      const reason = turn.end?.data.reason.kind;
+      const state = cutoff !== Infinity ? 'superseded'
+        : turn.status === 'closed' ? (reason === 'completed' ? 'done' : reason === 'error' ? 'error' : 'stopped')
+        : ownsInteraction ? 'waiting' : turn.status === 'open' ? 'running' : 'unknown';
+      const question = ownsInteraction && interaction.kind === 'question' ? interaction.callId : undefined;
+      const tool = state === 'running' && tools.findLast(item => ['start', 'preparing', 'update'].includes(item.phase));
+      return { ...base, state, replies, tool: tool?.name, question };
+    }
+
+    const ACTIVITY_SLOT = 'conversation.input.dock';
+    const ACTIVITY_ID = 'local-annotate-file-activity';
+    const FILE_MARK = 'data-ann-activity-file';
+    const FILE_ANCHOR = '[data-ann-file-anchor]';
+    const ACTIVITY_NAMESPACE = 'local-annotate-activity';
+    const activityCopy = {
+      zh: {
+        queued: '排队中', running: '执行中', waiting: '等待你回应', done: '已完成', error: '执行失败',
+        stopped: '已结束', superseded: '已转到其他请求', unknown: '状态未更新',
+        progress: '最新进展', result: '回复', earlier: '此前进展', tool: '正在使用工具', question: '查看问题',
+      },
+      en: {
+        queued: 'Queued', running: 'Running', waiting: 'Waiting for you', done: 'Completed', error: 'Failed',
+        stopped: 'Ended', superseded: 'Moved to another request', unknown: 'Status unavailable',
+        progress: 'Latest progress', result: 'Reply', earlier: 'Earlier progress', tool: 'Using tool', question: 'View question',
+      },
+    };
+
+    function FileActivityDock(props) {
+      const anchor = React.useRef(null);
+      const [path, setPath] = React.useState('');
+      React.useLayoutEffect(() => {
+        const seat = anchor.current?.closest('[data-composer-seat]');
+        if (!seat) return;
+        const update = () => setPath(seat.getAttribute(COMPOSER_MARK) === null ? '' : seat.getAttribute(FILE_MARK) ?? '');
+        const observer = new MutationObserver(update);
+        observer.observe(seat, { attributes: true, attributeFilter: [COMPOSER_MARK, FILE_MARK] });
+        update();
+        return () => observer.disconnect();
+      }, []);
+      return h('div', { ref: anchor, className: 'ann-activity-dock', hidden: !path }, path ? h(FileActivity, { ...props, path }) : null);
+    }
+
+    function activityInline(text) {
+      const tokens = /\\([*`\\])|(?<!`)`([^`\n]+)`(?!`)|(?<!\*)\*\*([^*\n]+)\*\*(?!\*)|(?<!\*)\*([^*\n]+)\*(?!\*)/g;
+      const parts = [];
+      let cursor = 0;
+      for (const match of text.matchAll(tokens)) {
+        if (cursor < match.index) parts.push(text.slice(cursor, match.index));
+        const [, escaped, code, strong, emphasis] = match;
+        const key = match.index;
+        if (escaped) parts.push(escaped);
+        else if (code) parts.push(h('code', { key }, code));
+        else if (strong) parts.push(h('strong', { key }, strong));
+        else parts.push(h('em', { key }, emphasis));
+        cursor = match.index + match[0].length;
+      }
+      if (cursor < text.length) parts.push(text.slice(cursor));
+      return parts;
+    }
+
+    function ActivityProse({ text }) {
+      const lines = text.split(/\r?\n/);
+      const blocks = [];
+      const listItem = /^ {0,3}(?:([-*+])|(\d{1,9})[.)])[ \t]+(.+)$/;
+      const fence = /^ {0,3}(`{3,}|~{3,})[^`~]*$/;
+      const paragraph = [];
+      function flushParagraph() {
+        if (!paragraph.length) return;
+        blocks.push(h('p', { key: blocks.length }, activityInline(paragraph.join('\n'))));
+        paragraph.length = 0;
+      }
+      for (let index = 0; index < lines.length;) {
+        const line = lines[index++];
+        const opening = fence.exec(line);
+        const item = listItem.exec(line);
+        if (!line.trim()) {
+          flushParagraph();
+        } else if (opening) {
+          flushParagraph();
+          const marker = opening[1];
+          const end = new RegExp('^ {0,3}' + marker[0] + '{' + marker.length + ',}[ \\t]*$');
+          const code = [];
+          while (index < lines.length && !end.test(lines[index])) code.push(lines[index++]);
+          if (index < lines.length) index++;
+          blocks.push(h('pre', { key: blocks.length }, h('code', null, code.join('\n'))));
+        } else if (item) {
+          flushParagraph();
+          const ordered = item[2] !== undefined;
+          const items = [];
+          for (let next = item; next;) {
+            items.push(h('li', { key: items.length }, activityInline(next[3])));
+            const candidate = listItem.exec(lines[index] ?? '');
+            next = candidate && candidate[1] === item[1] ? candidate : null;
+            if (next) index++;
+          }
+          blocks.push(h(ordered ? 'ol' : 'ul', { key: blocks.length, start: ordered ? Number(item[2]) : undefined }, items));
+        } else {
+          paragraph.push(line);
+        }
+      }
+      flushParagraph();
+      return h('div', { className: 'ann-activity-prose' }, blocks);
+    }
+
+    function FileActivity({ useChat, useSession, useProjection, useSessionStatus, sessionId, path, t, getQuestionPanels }) {
+      const chat = useChat(state => state);
+      const submissions = useSession(state => state.pendingSubmissions);
+      const inbox = useProjection('inbox');
+      const interaction = useSessionStatus(state => state.get(sessionId)?.pendingInteraction);
+      const current = React.useMemo(() => latestFileInput(chat, path), [chat.order, chat.nodes, path]);
+      const activity = fileActivity(chat, path, current, inbox, submissions ?? [], interaction);
+      if (!activity) return null;
+      const label = key => t ? t(key) : activityCopy.zh[key];
+      const heading = label(activity.state);
+      const latest = activity.replies?.at(-1);
+      const earlier = activity.replies?.at(-2);
+      const questionPanels = activity.question && getQuestionPanels();
+      return h('details', { className: 'ann-file-activity', key: path + ':' + activity.key, 'data-state': activity.state,
+        onKeyDown: event => {
+          if (event.key !== 'Escape' || event.defaultPrevented || !event.currentTarget.open) return;
+          event.stopPropagation();
+          event.currentTarget.open = false;
+          event.currentTarget.querySelector('summary')?.focus({ preventScroll: true });
+        },
+      }, h('summary', null, h('span', { className: 'ann-activity-state', 'aria-live': 'polite' }, heading),
+        h('span', { className: 'ann-activity-note' }, activity.note)),
+      h('div', { className: 'ann-activity-body' },
+        h('p', { className: 'ann-activity-request' }, activity.note),
+        questionPanels && h('button', { type: 'button', className: 'ann-activity-question',
+          onClick: () => questionPanels.reveal(sessionId, activity.question),
+        }, label('question')),
+        latest && h('div', { className: 'ann-activity-main' },
+          h('p', { className: 'ann-activity-heading' }, label(activity.state === 'done' ? 'result' : 'progress')),
+          h(ActivityProse, { text: latest })),
+        activity.tool && h('p', { className: 'ann-activity-tool' }, label('tool'), ' ', activity.tool),
+        earlier && earlier !== latest && h('div', { className: 'ann-activity-earlier' },
+          h('p', { className: 'ann-activity-heading' }, label('earlier')),
+          h(ActivityProse, { text: earlier }))));
+    }
+
+    function fileAddress(sessionId, path) {
+      const segment = value => encodeURIComponent(value).replace(/%3A/gi, ':');
+      const normalized = path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
+      return 'dsh-resource://file/session/' + segment(sessionId) + '/' + normalized.split('/').map(segment).join('/');
+    }
+
+    function RequestCard({ node, interactive, sessionId, openFile }) {
+      const { thumbnailId, path, note } = node.data;
+      const [image, setImage] = React.useState(null);
+      const [failed, setFailed] = React.useState(null);
+      const [failedPath, setFailedPath] = React.useState(null);
+      React.useEffect(() => {
+        if (!thumbnailId) return;
+        let active = true, url;
+        thumbnailRequest('readonly', store => store.get(thumbnailId)).then(blob => {
+          if (!active || !blob) return;
+          url = URL.createObjectURL(blob);
+          setImage({ id: thumbnailId, url });
+        }).catch(() => {});
+        return () => { active = false; if (url) URL.revokeObjectURL(url); };
+      }, [thumbnailId]);
+      const name = path.split(/[\\/]/).pop() || path;
+      const address = interactive && sessionId ? fileAddress(sessionId, path) : null;
+      const url = image?.id === thumbnailId && failed !== thumbnailId ? image?.url : null;
+      const file = address ? h('a', { className: 'ann-request-file', href: address, title: path,
+        onClick: event => {
+          event.preventDefault();
+          event.stopPropagation();
+          try {
+            openFile(address);
+            setFailedPath(null);
+            event.currentTarget.dispatchEvent(new CustomEvent(REQUEST_OPENED, { bubbles: true }));
+          } catch {
+            setFailedPath(path);
+          }
+        }, onAuxClick: event => event.preventDefault(),
+      }, name) : h('span', { className: 'ann-request-file', title: path }, name);
+      return h('span', { className: 'ann-request-card' }, file,
+        interactive && failedPath === path && h('span', { className: 'ann-request-unavailable', role: 'status' }, '暂时无法打开文件'),
+        url ? h('img', { className: 'ann-request-image', src: url, alt: '所选区域的缩略图', onError: () => setFailed(thumbnailId) })
+          : h('span', { className: 'ann-request-unavailable' }, '无选区缩略图'),
+        h('span', { className: 'ann-request-note' }, note));
+    }
+
+    function RequestChange({ absolutePath, inputActions }) {
+      const trigger = React.useRef(null);
+      const gesture = React.useRef(null);
+      const pending = React.useRef(null);
+      const [available, setAvailable] = React.useState(false);
+      const [saving, setSaving] = React.useState(false);
+      const [target, setTarget] = React.useState(null);
+      const [box, setBox] = React.useState(null);
+      const [selection, setSelection] = React.useState(null);
+      const [note, setNote] = React.useState('');
+      const [error, setError] = React.useState('');
+
+      function close(refocus = false) {
+        gesture.current = null;
+        pending.current = null;
+        setSaving(false);
+        setTarget(null);
+        setBox(null);
+        setSelection(null);
+        setNote('');
+        setError('');
+        if (refocus) trigger.current?.focus({ preventScroll: true });
+      }
+
+      React.useEffect(() => {
+        const frame = trigger.current?.closest('[data-textpreview-url]');
+        if (!frame) return;
+        const update = () => setAvailable(!!visualSurface(frame));
+        const observer = new MutationObserver(update);
+        observer.observe(frame, { childList: true, subtree: true });
+        update();
+        return () => observer.disconnect();
+      }, [absolutePath]);
+
+      React.useEffect(() => {
+        if (!target) return;
+        const onKey = event => {
+          if (event.key !== 'Escape') return;
+          event.preventDefault();
+          event.stopPropagation();
+          close(true);
+        };
+        const onScroll = event => {
+          if (event.target === document || event.target.contains?.(target.surface) || target.surface.contains(event.target)) close();
+        };
+        const onResize = () => close();
+        const onPreviewChange = () => {
+          if (target.frame.closest(HIDDEN_REGION) || visualSurface(target.frame) !== target.surface
+            || target.frame.dataset.textpreviewUrl !== target.url
+            || getComputedStyle(target.surface).visibility !== 'visible'
+            || !target.surface.getClientRects().length) close();
+        };
+        const observer = new MutationObserver(onPreviewChange);
+        observer.observe(target.frame, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-textpreview-url'] });
+        const pane = target.frame.closest('[data-sidebar-right-session]');
+        for (let ancestor = target.frame.parentElement; pane?.contains(ancestor); ancestor = ancestor.parentElement) {
+          observer.observe(ancestor, { attributes: true, attributeFilter: [
+            'hidden', 'inert', 'aria-hidden', 'data-ann-expanded-panel', 'data-sidebar-right-panel', 'data-sidebar-right-open',
+          ] });
+        }
+        const resize = new ResizeObserver(() => {
+          const bounds = visibleBounds(target.surface);
+          if (Object.keys(bounds).some(key => bounds[key] !== target.bounds[key])) close();
+        });
+        resize.observe(target.surface);
+        document.addEventListener('keydown', onKey, true);
+        window.addEventListener('scroll', onScroll, true);
+        window.addEventListener('resize', onResize);
+        target.surface.addEventListener('load', onResize, true);
+        return () => {
+          observer.disconnect();
+          resize.disconnect();
+          document.removeEventListener('keydown', onKey, true);
+          window.removeEventListener('scroll', onScroll, true);
+          window.removeEventListener('resize', onResize);
+          target.surface.removeEventListener('load', onResize, true);
+        };
+      }, [target]);
+
+      React.useEffect(() => { close(); return () => { pending.current = null; }; }, [absolutePath]);
+
+      function start() {
+        if (target) return close(true);
+        const frame = trigger.current?.closest('[data-textpreview-url]');
+        const surface = visualSurface(frame);
+        if (!surface) return;
+        const bounds = visibleBounds(surface);
+        if (bounds.width < 8 || bounds.height < 8) return;
+        const previous = window.getSelection();
+        if (previous?.anchorNode && frame.contains(previous.anchorNode)) previous.removeAllRanges();
+        setTarget({ frame, surface, bounds, url: frame.dataset.textpreviewUrl });
+      }
+
+      function point(event) {
+        const { left, top, width, height } = target.bounds;
+        return {
+          x: Math.max(left, Math.min(left + width, event.clientX)),
+          y: Math.max(top, Math.min(top + height, event.clientY)),
+        };
+      }
+
+      function beginDrag(event) {
+        if (event.button !== 0 || gesture.current) return;
+        event.preventDefault();
+        event.currentTarget.setPointerCapture(event.pointerId);
+        gesture.current = { id: event.pointerId, start: point(event) };
+      }
+
+      function moveDrag(event) {
+        const drag = gesture.current;
+        if (drag?.id === event.pointerId) setBox(areaBetween(drag.start, point(event)));
+      }
+
+      function cancelDrag(event) {
+        if (gesture.current?.id !== event.pointerId) return;
+        gesture.current = null;
+        setBox(null);
+      }
+
+      function endDrag(event) {
+        const drag = gesture.current;
+        if (drag?.id !== event.pointerId) return;
+        gesture.current = null;
+        const end = point(event);
+        let area = areaBetween(drag.start, end);
+        let elements;
+        if (target.surface.matches('iframe')) {
+          elements = [];
+        } else {
+          elements = Array.from(target.surface.querySelectorAll(VISUAL_ELEMENT));
+        }
+        if (Math.max(area.width, area.height) < 6) {
+          const hit = document.elementsFromPoint(end.x, end.y)
+            .map(element => element.closest(VISUAL_ELEMENT))
+            .find(element => element && target.surface.contains(element));
+          if (!hit) return setBox(null);
+          area = visibleBounds(hit);
+          elements = [hit];
+        } else if (area.width < 6 || area.height < 6) {
+          return setBox(null);
+        }
+        const base = target.surface.getBoundingClientRect();
+        const matches = elements.filter(element => {
+          const rect = element.getBoundingClientRect();
+          return rect.width > 0 && rect.height > 0 && rect.left < area.left + area.width
+            && rect.right > area.left && rect.top < area.top + area.height && rect.bottom > area.top;
+        });
+        setBox(area);
+        setSelection({
+          thumbnail: cropPreview(area, matches),
+          id: Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join(''),
+          pages: pdfLocations(matches, area),
+          labels: [...new Set(matches.slice(0, 6).map(visualLabel))],
+          x: Math.round(area.left - base.left + target.surface.scrollLeft),
+          y: Math.round(area.top - base.top + target.surface.scrollTop),
+          width: Math.round(area.width), height: Math.round(area.height),
+          viewport: [Math.round(base.width), Math.round(base.height)],
+        });
+      }
+
+      async function submit(event) {
+        event.preventDefault();
+        if (pending.current || !note.trim() || !selection || visualSurface(target.frame) !== target.surface
+          || target.frame.dataset.textpreviewUrl !== target.url) return;
+        const { x, y, width, height, viewport, labels, pages, id, thumbnail } = selection;
+        const text = [
+          `请求修改 [${id}]`,
+          '文件：' + absolutePath,
+          `预览选区：左 ${x}px，上 ${y}px，宽 ${width}px，高 ${height}px（预览 ${viewport.join(' × ')}px）`,
+          ...(pages.length ? ['页面定位：' + pages.join('；')] : []),
+          ...(labels.length ? ['选中元素：' + labels.join('、')] : []),
+          '修改要求：' + note.trim(),
+          `请求修改结束 [${id}]`,
+        ].join('\n');
+        pending.current = selection;
+        setSaving(true);
+        setError('');
+        let saved = false, inserted = false;
+        try {
+          const span = inputActions?.captureInsertion?.();
+          const blob = await thumbnail;
+          if (blob && span && pending.current === selection) {
+            saved = await thumbnailRequest('readwrite', store => store.put(blob, id)).then(() => true, () => false);
+          }
+          if (pending.current !== selection) return;
+          if (!trigger.current?.isConnected || target.frame.dataset.textpreviewUrl !== target.url) {
+            close();
+            return;
+          }
+          const current = inputActions?.captureInsertion?.();
+          if (span && current && span.draftRev === current.draftRev
+            && span.start === current.start && span.end === current.end) {
+            const fileName = absolutePath.split(/[\\/]/).pop() || absolutePath;
+            inserted = !!inputActions.insertQuote?.(text, {
+              label: '请求修改', title: fileName, body: note.trim(),
+            });
+          }
+          if (inserted) {
+            trigger.current.dispatchEvent(new CustomEvent(DRAFT_ADDED, { bubbles: true, detail: { focus: true } }));
+            close();
+          }
+        } catch {
+          // Keep the request available when the composer refuses a write.
+        } finally {
+          if (saved && !inserted) await thumbnailRequest('readwrite', store => store.delete(id)).catch(() => {});
+          if (pending.current === selection) {
+            pending.current = null;
+            setSaving(false);
+            if (!inserted) setError('当前无法写入草稿，请稍后重试。');
+          }
+        }
+      }
+
+      return h(React.Fragment, null,
+        h('button', {
+          ref: trigger, hidden: !available, type: 'button', className: 'ann-change-button',
+          onClick: start, 'aria-pressed': !!target,
+        }, '请求修改'),
+        target && !selection && h('div', {
+          className: 'ann-change-layer', style: target.bounds,
+          onPointerDown: beginDrag, onPointerMove: moveDrag, onPointerUp: endDrag,
+          onPointerCancel: cancelDrag, onLostPointerCapture: cancelDrag,
+        }, h('span', { className: 'ann-change-hint', role: 'status' }, target.surface.matches('iframe')
+          ? '拖动框选要修改的位置 · Esc 取消'
+          : '单击选中元素，或拖动框选 · Esc 取消')),
+        target && box && h('div', { className: 'ann-change-box', style: box, 'aria-hidden': true }),
+        target && selection && h('form', {
+          className: 'ann-change-form', onSubmit: submit,
+          style: {
+            left: Math.max(8, Math.min(box.left, window.innerWidth - 328)),
+            ...(box.top + box.height + 160 <= window.innerHeight
+              ? { top: box.top + box.height + 8 }
+              : { bottom: Math.max(8, Math.min(window.innerHeight - box.top + 8, window.innerHeight - 180)) }),
+          },
+        },
+        h('textarea', { autoFocus: true, 'aria-label': '修改要求', placeholder: '这里要怎么改？', maxLength: 4000,
+          value: note, readOnly: saving, onChange: event => setNote(event.target.value) }),
+        error && h('span', { role: 'status' }, error),
+        h('footer', null,
+          h('button', { type: 'button', disabled: saving, onClick: () => { setSelection(null); setBox(null); setError(''); } }, '重新框选'),
+          h('button', { type: 'submit', disabled: saving || !note.trim() }, '加入草稿'))));
+    }
+
+    const EXPANDED_PANEL = '[data-sidebar-right-session][data-sidebar-right-panel="fullscreen"][data-sidebar-right-open]';
+    const PANEL_MARK = 'data-ann-expanded-panel';
+    const COMPOSER_MARK = 'data-ann-expanded-composer';
+    const MINIMIZED_MARK = 'data-ann-minimized-composer';
+    const CHAT_MARK = 'data-ann-expanded-chat';
+    const FRAME_EDGES = ['left', 'top', 'right', 'bottom'];
+    const DOCK = '[data-dockkit-host="dock"]';
+    const NATIVE_TAB = DOCK + ' [data-dockkit-tab]';
+    const HIDDEN_REGION = '[hidden], [inert], [aria-hidden="true"]';
+    const TUCKED_MARK = 'data-ann-tucked-composer';
+    const HIDING_MARK = 'data-ann-hiding-composer';
+    const CARD = '[data-composer-card]';
+    const EDITOR = '[data-composer-input]';
+    const FOLDED = 'data-minimalui-collapsed';
+    const INTERACTIVE = 'button, a, input, textarea, select, [role="button"], [contenteditable="true"]';
+    const PREVIEW_CONTROL = INTERACTIVE + ', summary, label, [role="link"], [role="menuitem"], [role="tab"], audio[controls], video[controls]';
+    const TUCK_MS = 170;
+
+    function previewDismissalBody(target) {
+      if (target.closest?.(PREVIEW_CONTROL + ', .ann-change-layer, .ann-change-form')) return null;
+      return target.closest?.('[data-textpreview-body]');
+    }
+
+    function labelChatTab(button, title) {
+      const label = title?.trim() || '主聊天';
+      button.firstChild.textContent = label;
+      button.title = '主聊天 · ' + label;
+      button.setAttribute('aria-label', button.title);
+    }
+
+    // Overlapping shell mounts share the same fullscreen dock. Only one controller
+    // may own its tab, composer markers and document listeners at a time.
+    const expandedChatMounts = new Map();
+
+    function registerExpandedChat(start) {
+      expandedChatMounts.set(start, null);
+      if (expandedChatMounts.size === 1) expandedChatMounts.set(start, start());
+      return () => {
+        const stop = expandedChatMounts.get(start);
+        expandedChatMounts.delete(start);
+        if (!stop) return;
+        const previous = stop();
+        const next = expandedChatMounts.keys().next().value;
+        if (next) expandedChatMounts.set(next, next(previous));
+      };
+    }
+
+    function ExpandedChat({ useSessions }) {
+      const sessionId = useSessions(state => Object.values(state.byId)
+        .find(session => (session.retainedBy.mainView ?? 0) > 0)?.id);
+      const title = useSessions(state => state.byId[sessionId]?.title);
+      const titleRef = React.useRef(title);
+      const tabRef = React.useRef(null);
+      React.useLayoutEffect(() => {
+        titleRef.current = title;
+        if (tabRef.current) labelChatTab(tabRef.current, title);
+      }, [title]);
+
+      React.useLayoutEffect(() => {
+        if (sessionId) return registerExpandedChat(mount);
+      }, [sessionId]);
+
+      function mount(previous) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'ann-chat-tab';
+        button.setAttribute('data-window-drag-exclude', 'true');
+        button.appendChild(document.createElement('span'));
+        labelChatTab(button, titleRef.current);
+        tabRef.current = button;
+        const restoreButton = document.createElement('button');
+        restoreButton.type = 'button';
+        restoreButton.className = 'ann-composer-restore';
+        restoreButton.title = '恢复侧栏输入框';
+        restoreButton.setAttribute('aria-label', restoreButton.title);
+
+        let panel = null;
+        let strip = null;
+        let conversation = null;
+        let seat = null;
+        let chatSelected = false;
+        let minimized = false;
+        let tucked = false;
+        let hiding = false;
+        let tuckAnimating = false;
+        let tuckClamp = false;
+        let tuckStyle = null;
+        let previewPress = null;
+        let activeFiles = '';
+        let preferredPane = null;
+        let frame = 0;
+        const motion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
+        const resize = new ResizeObserver(schedule);
+        const mutations = new MutationObserver(records => {
+          if (records.every(record => record.target.closest?.('.ann-activity-dock'))) return;
+          if (chatSelected && records.some(record =>
+            record.attributeName === 'data-sidebar-right-flash'
+            && panel?.contains(record.target)
+            && record.target.closest(DOCK)
+            && record.target.hasAttribute('data-sidebar-right-flash'))) {
+            chatSelected = false;
+          }
+          schedule();
+        });
+
+        function clear() {
+          resize.disconnect();
+          panel?.removeAttribute(PANEL_MARK);
+          conversation?.removeAttribute(CHAT_MARK);
+          resetStages();
+          seat?.removeAttribute(COMPOSER_MARK);
+          seat?.removeAttribute(MINIMIZED_MARK);
+          seat?.removeAttribute(FILE_MARK);
+          preferredPane = null;
+          restoreButton.remove();
+          for (const edge of FRAME_EDGES) conversation?.style.removeProperty('--ann-frame-' + edge);
+          panel = strip = conversation = seat = null;
+        }
+
+        function releaseTuck() {
+          const node = tuckStyle;
+          tuckStyle = null;
+          if (!node) return;
+          node.removeEventListener('transitionend', onTuckEnd);
+          for (const name of ['max-height', 'overflow', 'opacity', 'transition']) node.style.removeProperty(name);
+        }
+
+        // The fold animation hands the collapsed height over to the tucked clamp.
+        function onTuckEnd(event) {
+          if (event.propertyName !== 'max-height' || event.target !== tuckStyle) return;
+          tuckAnimating = false;
+          showSelection();
+          releaseTuck();
+        }
+
+        function clearHiding() {
+          hiding = false;
+          seat?.removeEventListener('animationend', onHideEnd);
+          seat?.removeEventListener('animationcancel', onHideEnd);
+          motion?.removeEventListener('change', onMotionChange);
+          seat?.removeAttribute(HIDING_MARK);
+        }
+
+        // Finish the minimize even if the browser interrupts the exit animation.
+        function onHideEnd(event) {
+          if (!hiding || event.animationName !== 'ann-composer-out' || event.target !== seat) return;
+          clearHiding();
+          showSelection();
+        }
+
+        function onMotionChange(event) {
+          if (!hiding || !event.matches) return;
+          clearHiding();
+          showSelection();
+        }
+
+        function resetStages() {
+          tucked = false;
+          tuckAnimating = false;
+          tuckClamp = false;
+          clearPreviewPress();
+          releaseTuck();
+          clearHiding();
+          seat?.removeAttribute(TUCKED_MARK);
+        }
+
+        function showSelection() {
+          button.setAttribute('aria-pressed', String(chatSelected));
+          panel?.toggleAttribute(PANEL_MARK, chatSelected);
+          conversation?.toggleAttribute(CHAT_MARK, chatSelected);
+          const floating = !chatSelected && (!minimized || hiding);
+          const collapsed = !chatSelected && minimized && !hiding;
+          const icon = !chatSelected && (minimized || hiding);
+          seat?.toggleAttribute(COMPOSER_MARK, floating);
+          seat?.toggleAttribute(TUCKED_MARK, floating && tucked && tuckClamp && !tuckAnimating);
+          seat?.toggleAttribute(MINIMIZED_MARK, collapsed);
+          if (icon && conversation && restoreButton.parentElement !== conversation) conversation.append(restoreButton);
+          if (!icon) restoreButton.remove();
+        }
+
+        /** The card child that carries the editor; clamping it folds the bar. */
+        function editorOf(card) {
+          return card?.querySelector(EDITOR)?.closest(CARD + ' > *') ?? null;
+        }
+
+        function tuck() {
+          tucked = true;
+          const card = seat?.querySelector(CARD);
+          const editor = editorOf(card);
+          const folded = !!card?.hasAttribute(FOLDED);
+          // minimal-ui folds an empty draft with its own accordion; there the bar is what it
+          // produces, so this plugin must not clamp on top of it.
+          tuckClamp = !!editor && !folded;
+          const height = tuckClamp && !motion?.matches ? editor.getBoundingClientRect().height : 0;
+          if (height > 2) {
+            tuckAnimating = true;
+            tuckStyle = editor;
+            editor.addEventListener('transitionend', onTuckEnd);
+            editor.style.overflow = 'hidden';
+            editor.style.transition = 'max-height ' + TUCK_MS + 'ms cubic-bezier(.25,.7,.3,1), opacity '
+              + TUCK_MS + 'ms ease';
+            editor.style.maxHeight = height + 'px';
+            editor.getBoundingClientRect();
+            editor.style.maxHeight = '0px';
+            editor.style.opacity = '0';
+          }
+          showSelection();
+        }
+
+        function untuck(refocus) {
+          tucked = false;
+          tuckAnimating = false;
+          tuckClamp = false;
+          releaseTuck();
+          showSelection();
+          if (refocus) seat?.querySelector(EDITOR)?.focus({ preventScroll: true });
+        }
+
+        function minimizeComposer() {
+          if (minimized) return;
+          // Keep the tucked shape while the seat fades: releasing the clamp here would flash the
+          // full bar for a frame and then fade it, which is the jump this animation avoids.
+          tuckAnimating = false;
+          minimized = true;
+          if (motion?.matches || !seat) {
+            showSelection();
+            return;
+          }
+          hiding = true;
+          seat.addEventListener('animationend', onHideEnd);
+          seat.addEventListener('animationcancel', onHideEnd);
+          motion?.addEventListener('change', onMotionChange);
+          seat.setAttribute(HIDING_MARK, '');
+          showSelection();
+        }
+
+        function restoreComposer() {
+          if (!panel?.matches(EXPANDED_PANEL) || panel.closest(HIDDEN_REGION) || chatSelected) return;
+          clearHiding();
+          minimized = false;
+          untuck(false);
+          seat?.querySelector(EDITOR)?.focus({ preventScroll: true });
+        }
+
+        function capturePreviewPress(event) {
+          if (!event.isPrimary) return;
+          const body = previewDismissalBody(event.target);
+          if (event.button === 0) rememberPane(event.target);
+          const card = event.button === 0 && body && panel?.contains(body)
+            ? seat?.querySelector(CARD + '[' + FOLDED + ']') : null;
+          previewPress = card ? { card, pointerId: event.pointerId } : null;
+        }
+
+        function clearPreviewPress(event) {
+          if (!event || previewPress?.pointerId === event.pointerId) previewPress = null;
+        }
+
+        function minimizeOnPreviewClick(event) {
+          const wasFolded = previewPress && previewPress.card === seat?.querySelector(CARD)
+            && (event.pointerId == null || event.pointerId === previewPress.pointerId);
+          clearPreviewPress();
+          if (minimized || chatSelected || event.detail === 0
+            || !panel?.matches(EXPANDED_PANEL) || panel.closest(HIDDEN_REGION)) return;
+          const body = previewDismissalBody(event.target);
+          if (!body || !panel.contains(body) || !body.closest(DOCK)) return;
+          const selection = window.getSelection();
+          // A drag that ends on the page leaves a selection behind; that click belongs to the
+          // annotation flow. A repeated click (detail >= 2) only ever selects a word, so it
+          // still steps the composer down.
+          if (event.detail < 2 && selection && !selection.isCollapsed && body.contains(selection.anchorNode)) return;
+          const activity = seat?.querySelector('.ann-file-activity[open]');
+          if (activity) activity.open = false;
+          else if (tucked || wasFolded) minimizeComposer();
+          else tuck();
+        }
+
+        function onSeatPointerDown(event) {
+          if (!tucked || !seat?.contains(event.target)) return;
+          untuck(!event.target.closest?.(INTERACTIVE));
+        }
+
+        function onSeatFocusIn(event) {
+          if (tucked && seat?.contains(event.target)) untuck(false);
+        }
+
+        function onDraftAdded(event) {
+          if (panel?.contains(event.target) && (minimized || tucked || event.detail?.focus)) restoreComposer();
+        }
+
+        function onRequestOpened(event) {
+          if (!chatSelected || !conversation?.contains(event.target)) return;
+          chatSelected = false;
+          resetStages();
+          showSelection();
+        }
+
+        restoreButton.addEventListener('click', restoreComposer);
+
+        button.addEventListener('click', event => {
+          event.stopPropagation();
+          if (!panel?.matches(EXPANDED_PANEL) || panel.closest(HIDDEN_REGION)) return;
+          chatSelected = true;
+          resetStages();
+          showSelection();
+        });
+
+        function rememberPane(target) {
+          if (!panel?.contains(target)) return;
+          const pane = target.closest?.('[data-dockkit-pane]');
+          if (!pane || preferredPane === pane) return;
+          preferredPane = pane;
+          schedule();
+        }
+
+        function activateNativeTab(event) {
+          if (!panel?.contains(event.target)) return;
+          const tab = event.target.closest?.(NATIVE_TAB);
+          if (!tab || event.target.closest('[data-dockkit-tab-close]')) return;
+          if (event.type === 'keydown' && (event.target !== tab || event.isComposing
+            || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey
+            || (event.key !== 'Enter' && event.key !== ' '))) return;
+          rememberPane(tab);
+          if (!chatSelected) return;
+          chatSelected = false;
+          resetStages();
+          showSelection();
+        }
+
+        function sync() {
+          frame = 0;
+          const nextPanel = [...document.querySelectorAll(EXPANDED_PANEL)].find(node =>
+            node.dataset.sidebarRightSession === sessionId && !node.closest(HIDDEN_REGION));
+          const nextStrip = [...nextPanel?.querySelectorAll(DOCK + ' [data-dockkit-strip]') ?? []]
+            .find(node => !node.closest(HIDDEN_REGION));
+          const nextConversation = [...document.querySelectorAll('[data-conversation-content][data-conversation-session]')]
+            .find(node => node.dataset.conversationSession === sessionId
+              && node.dataset.contentPhase !== 'settling'
+              && !node.closest('[data-rightbar-col], [data-global-panel], ' + HIDDEN_REGION));
+          const nextSeat = nextConversation?.querySelector('[data-composer-seat]');
+          if (!nextPanel || !nextStrip || !nextSeat) {
+            clear();
+            chatSelected = minimized = false;
+            resetStages();
+            button.remove();
+            return;
+          }
+
+          const nextFiles = [...nextPanel.querySelectorAll(NATIVE_TAB + '[aria-selected="true"]')]
+            .filter(node => !node.closest(HIDDEN_REGION)).map(node => node.dataset.dockkitTab).join('\n');
+          if (panel !== nextPanel || activeFiles !== nextFiles) {
+            chatSelected = false;
+            resetStages();
+          }
+          activeFiles = nextFiles;
+          if (panel !== nextPanel || strip !== nextStrip || conversation !== nextConversation || seat !== nextSeat) {
+            clear();
+            panel = nextPanel;
+            strip = nextStrip;
+            conversation = nextConversation;
+            seat = nextSeat;
+            resize.observe(panel);
+            resize.observe(strip);
+          }
+
+          const anchors = [...panel.querySelectorAll(FILE_ANCHOR)].filter(anchor => {
+            const preview = anchor.closest('[data-textpreview-url]');
+            return preview && !preview.closest(HIDDEN_REGION) && preview.getClientRects().length;
+          });
+          const activeAnchor = panel.contains(preferredPane) && !preferredPane.closest(HIDDEN_REGION)
+            ? anchors.find(anchor => anchor.closest('[data-dockkit-pane]') === preferredPane)
+            : anchors[0];
+          const path = activityPath(previewPath(activeAnchor, activeAnchor?.dataset.annFileAnchor));
+          if (path && seat.getAttribute(FILE_MARK) !== path) seat.setAttribute(FILE_MARK, path);
+          if (!path) seat.removeAttribute(FILE_MARK);
+
+          // Stay outside DockKit's tab IDs so the last file stays selected and mounted.
+          if (strip.firstElementChild !== button) strip.prepend(button);
+          const bounds = panel.getBoundingClientRect();
+          const edges = {
+            left: bounds.left,
+            top: strip.getBoundingClientRect().bottom,
+            right: document.documentElement.clientWidth - bounds.right,
+            bottom: document.documentElement.clientHeight - bounds.bottom,
+          };
+          for (const edge of FRAME_EDGES) conversation.style.setProperty('--ann-frame-' + edge, edges[edge] + 'px');
+          showSelection();
+        }
+
+        function schedule() {
+          if (!frame) frame = window.requestAnimationFrame(sync);
+        }
+
+        mutations.observe(document.body, {
+          subtree: true,
+          childList: true,
+          attributes: true,
+          attributeFilter: ['data-sidebar-right-open', 'data-sidebar-right-panel', 'data-sidebar-right-flash', 'data-content-phase',
+            'hidden', 'inert', 'aria-hidden', 'aria-selected', 'data-ann-file-anchor', 'data-textpreview-url'],
+        });
+        document.addEventListener(DRAFT_ADDED, onDraftAdded);
+        document.addEventListener(REQUEST_OPENED, onRequestOpened);
+        // Window capture runs before minimal-ui folds an empty card on document pointerdown.
+        window.addEventListener('pointerdown', capturePreviewPress, true);
+        window.addEventListener('pointercancel', clearPreviewPress, true);
+        document.addEventListener('click', minimizeOnPreviewClick, true);
+        document.addEventListener('click', activateNativeTab, true);
+        document.addEventListener('keydown', activateNativeTab, true);
+        document.addEventListener('pointerdown', onSeatPointerDown, true);
+        document.addEventListener('focusin', onSeatFocusIn, true);
+        window.addEventListener('resize', schedule);
+        sync();
+        if (panel && panel === previous?.panel && conversation === previous.conversation && activeFiles === previous.activeFiles) {
+          ({ chatSelected, minimized, tucked, tuckClamp } = previous);
+          showSelection();
+          if (previous.focusedTab) button.focus({ preventScroll: true });
+          if (previous.focusedRestore && restoreButton.isConnected) restoreButton.focus({ preventScroll: true });
+        }
+        return () => {
+          const focused = document.activeElement;
+          const snapshot = {
+            panel, conversation, activeFiles, chatSelected, minimized, tucked, tuckClamp,
+            focusedTab: focused === button,
+            focusedRestore: focused === restoreButton,
+          };
+          mutations.disconnect();
+          document.removeEventListener(DRAFT_ADDED, onDraftAdded);
+          document.removeEventListener(REQUEST_OPENED, onRequestOpened);
+          window.removeEventListener('pointerdown', capturePreviewPress, true);
+          window.removeEventListener('pointercancel', clearPreviewPress, true);
+          document.removeEventListener('click', minimizeOnPreviewClick, true);
+          document.removeEventListener('click', activateNativeTab, true);
+          document.removeEventListener('keydown', activateNativeTab, true);
+          document.removeEventListener('pointerdown', onSeatPointerDown, true);
+          document.removeEventListener('focusin', onSeatFocusIn, true);
+          window.removeEventListener('resize', schedule);
+          if (frame) window.cancelAnimationFrame(frame);
+          clear();
+          button.remove();
+          tabRef.current = null;
+          return snapshot;
+        };
+      }
+
+      return null;
+    }
+
+    return {
+      inject: ['slots', 'uiConversation', 'sidebarRight', 'locale'],
+      apply(ctx) {
+        ctx.effect(installStyle);
+        for (const [language, copy] of Object.entries(activityCopy)) {
+          ctx.effect(() => ctx.locale.register(ACTIVITY_NAMESPACE, language, copy));
+        }
+        ctx.slots.inject(ACTIVITY_SLOT, () => ctx.slots.register({
+          name: ACTIVITY_SLOT, id: ACTIVITY_ID, order: 30, locale: ACTIVITY_NAMESPACE,
+        }, props => h(FileActivityDock, { ...props,
+          getQuestionPanels: () => ctx.get('userQuestionPanels'),
+        })));
+        ctx.effect(() => ctx.uiConversation.userText.register(requestRule));
+        ctx.slots.inject('conversation.user.text.node', () => ctx.slots.register({
+          name: 'conversation.user.text.node', key: REQUEST_NODE, priority: 100,
+        }, props => h(RequestCard, { ...props, openFile: address => ctx.sidebarRight.openResource(address) })));
+        ctx.slots.inject(SLOT, () => ctx.slots.register({
+          name: SLOT,
+          id: ENTRY_ID,
+          order: -10,
+        }, AnnotateAction));
+        ctx.slots.inject(SLOT, () => ctx.slots.register({
+          name: SLOT,
+          id: 'local-annotate-request-change',
+          order: -9,
+        }, RequestChange));
+        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+          name: 'shell.overlay',
+          id: 'local-annotate-expanded-chat',
+        }, ExpandedChat));
+      },
+    };
+  },
+});
