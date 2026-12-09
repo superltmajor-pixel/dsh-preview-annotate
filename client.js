@@ -9,6 +9,8 @@ window.__ModuleLoader__.load({
     'use strict';
     const React = require('react');
     const h = React.createElement;
+    // Shared across every mounted instance of this plugin in the page.
+    const annotateStyleRefs = new WeakMap();
 
     const ENTRY_ID = 'local-annotate-quote';
     const SLOT = 'sidebar.right.tab.document.actions';
@@ -192,11 +194,22 @@ window.__ModuleLoader__.load({
 
     function installStyle() {
       const head = document.head;
-      const style = head.querySelector('style[data-annotate]') ?? document.createElement('style');
-      style.setAttribute('data-annotate', '');
+      let style = head.querySelector('style[data-annotate]');
+      if (!style) {
+        style = document.createElement('style');
+        style.setAttribute('data-annotate', '');
+        head.appendChild(style);
+      }
+      // Two mounted instances share one sheet; reference-count it so the first teardown
+      // cannot strip styles out from under the one still alive.
+      annotateStyleRefs.set(style, (annotateStyleRefs.get(style) || 0) + 1);
       style.textContent = CSS;
-      if (!style.isConnected) head.appendChild(style);
-      return () => style.remove();
+      return () => {
+        const left = (annotateStyleRefs.get(style) || 1) - 1;
+        if (left > 0) { annotateStyleRefs.set(style, left); return; }
+        annotateStyleRefs.delete(style);
+        style.remove();
+      };
     }
 
     /** Line endings and stray spaces would travel into the sent message. */
@@ -227,7 +240,10 @@ window.__ModuleLoader__.load({
       const top = rect.top >= Math.max(bounds.top, 0) + 36
         ? rect.top - 36
         : Math.min(view.innerHeight - 34, rect.bottom + 6);
-      return { text: text.slice(0, MAX_QUOTE), truncated: text.length > MAX_QUOTE, left, top };
+      // Never cut a surrogate pair (emoji / rare ideographs) in half at the limit.
+      let clipped = text.length > MAX_QUOTE ? text.slice(0, MAX_QUOTE) : text;
+      if (clipped.length && /[\uD800-\uDBFF]/.test(clipped.slice(-1))) clipped = clipped.slice(0, -1);
+      return { text: clipped, truncated: clipped.length < text.length, left, top };
     }
 
     function previewPath(anchor, absolutePath) {
@@ -927,9 +943,10 @@ window.__ModuleLoader__.load({
         if (pending.current || !note.trim() || !selection || visualSurface(target.frame) !== target.surface
           || target.frame.dataset.textpreviewUrl !== target.url) return;
         const { x, y, width, height, viewport, labels, pages, id, thumbnail } = selection;
+        const path = previewPath(trigger.current, absolutePath);
         const text = [
           `请求修改 [${id}]`,
-          '文件：' + absolutePath,
+          '文件：' + path,
           `预览选区：左 ${x}px，上 ${y}px，宽 ${width}px，高 ${height}px（预览 ${viewport.join(' × ')}px）`,
           ...(pages.length ? ['页面定位：' + pages.join('；')] : []),
           ...(labels.length ? ['选中元素：' + labels.join('、')] : []),
@@ -954,7 +971,7 @@ window.__ModuleLoader__.load({
           const current = inputActions?.captureInsertion?.();
           if (span && current && span.draftRev === current.draftRev
             && span.start === current.start && span.end === current.end) {
-            const fileName = absolutePath.split(/[\\/]/).pop() || absolutePath;
+            const fileName = path.split(/[\\/]/).pop() || path;
             inserted = !!inputActions.insertQuote?.(text, {
               label: '请求修改', title: fileName, body: note.trim(),
             });
@@ -1129,12 +1146,14 @@ window.__ModuleLoader__.load({
           tuckStyle = null;
           if (!node) return;
           node.removeEventListener('transitionend', onTuckEnd);
+          node.removeEventListener('transitioncancel', onTuckEnd);
           for (const name of ['max-height', 'overflow', 'opacity', 'transition']) node.style.removeProperty(name);
         }
 
         // The fold animation hands the collapsed height over to the tucked clamp.
         function onTuckEnd(event) {
-          if (event.propertyName !== 'max-height' || event.target !== tuckStyle) return;
+          if (event.target !== tuckStyle) return;
+          if (event.type === 'transitionend' && event.propertyName !== 'max-height') return;
           tuckAnimating = false;
           showSelection();
           releaseTuck();
@@ -1203,6 +1222,7 @@ window.__ModuleLoader__.load({
             tuckAnimating = true;
             tuckStyle = editor;
             editor.addEventListener('transitionend', onTuckEnd);
+            editor.addEventListener('transitioncancel', onTuckEnd);
             editor.style.overflow = 'hidden';
             editor.style.transition = 'max-height ' + TUCK_MS + 'ms cubic-bezier(.25,.7,.3,1), opacity '
               + TUCK_MS + 'ms ease';
@@ -1306,6 +1326,8 @@ window.__ModuleLoader__.load({
         button.addEventListener('click', event => {
           event.stopPropagation();
           if (!panel?.matches(EXPANDED_PANEL) || panel.closest(HIDDEN_REGION)) return;
+          // Minimizing is a reading preference that survives a detour into chat; the icon
+          // reappears when the user returns to the same file tab.
           chatSelected = true;
           resetStages();
           showSelection();
@@ -1335,10 +1357,18 @@ window.__ModuleLoader__.load({
 
         function sync() {
           frame = 0;
+          // A replaced composer detaches the clamped node without firing transitionend; recover
+          // so tuckAnimating cannot stay stuck true and strand the stage machine.
+          if (tuckStyle && !tuckStyle.isConnected) {
+            tuckAnimating = false;
+            releaseTuck();
+          }
           const nextPanel = [...document.querySelectorAll(EXPANDED_PANEL)].find(node =>
             node.dataset.sidebarRightSession === sessionId && !node.closest(HIDDEN_REGION));
-          const nextStrip = [...nextPanel?.querySelectorAll(DOCK + ' [data-dockkit-strip]') ?? []]
-            .find(node => !node.closest(HIDDEN_REGION));
+          const strips = [...nextPanel?.querySelectorAll(DOCK + ' [data-dockkit-strip]') ?? []]
+            .filter(node => !node.closest(HIDDEN_REGION));
+          const nextStrip = strips.find(node => node.closest('[data-dockkit-column="0"]:not([data-dockkit-float])'))
+            ?? strips[0];
           const nextConversation = [...document.querySelectorAll('[data-conversation-content][data-conversation-session]')]
             .find(node => node.dataset.conversationSession === sessionId
               && node.dataset.contentPhase !== 'settling'
@@ -1416,7 +1446,10 @@ window.__ModuleLoader__.load({
         document.addEventListener('focusin', onSeatFocusIn, true);
         window.addEventListener('resize', schedule);
         sync();
-        if (panel && panel === previous?.panel && conversation === previous.conversation && activeFiles === previous.activeFiles) {
+        // Ownership can hand over between mounts of the same session; the DOM nodes may be
+        // re-resolved (or even regenerated) by sync(), so compare liveness and the selected
+        // file set rather than node identity, which was too strict and dropped the stage.
+        if (panel?.isConnected && conversation?.isConnected && activeFiles === previous?.activeFiles) {
           ({ chatSelected, minimized, tucked, tuckClamp } = previous);
           showSelection();
           if (previous.focusedTab) button.focus({ preventScroll: true });
