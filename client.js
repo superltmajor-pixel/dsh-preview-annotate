@@ -73,6 +73,9 @@ window.__ModuleLoader__.load({
 .ann-quote-action:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
 .ann-toast{position:fixed;z-index:2147483001;max-width:320px;padding:6px 10px;border-radius:8px;background:var(--dsw-alias-bg-overlay,var(--dsw-alias-bg-layer-2));border:1px solid var(--dsw-alias-border-l1);box-shadow:0 6px 18px rgba(0,0,0,.24);font-size:12px;color:var(--dsw-alias-label-primary);pointer-events:none}
 [data-phase=hero]:has([data-ann-expanded-composer], [data-ann-expanded-chat], .ann-composer-restore){isolation:auto}
+/* On an empty conversation the hero headline and workspace row live inside the composer seat.
+   When the seat floats over an expanded preview, keep only the composer and its activity dock. */
+[data-phase=hero] [data-composer-seat][data-ann-expanded-composer] .an3WzG_composerHero > :not([data-slot="conversation.input.dock"]):not([data-slot="conversation.composer.bar"]){display:none!important}
 /* The transcript fade otherwise clips fixed descendants at the original column edge. */
 [data-conversation-scroll]:has(> [data-ann-expanded-composer]){mask-image:none!important}
 [data-composer-seat][data-ann-expanded-composer]{
@@ -137,12 +140,57 @@ window.__ModuleLoader__.load({
   box-shadow:0 8px 28px color-mix(in srgb,#000 26%,transparent),0 0 0 1px var(--dsw-alias-border-l3);
 }
 [data-composer-seat][data-ann-minimized-composer]{display:none!important}
-/* The preview is the reading surface, so a click there steps the composer down instead of
-   jumping to the icon: first this bar, then the icon. The clamp keeps a draft from holding
-   the bar open after the fold animation hands over to it. */
-[data-composer-seat][data-ann-expanded-composer][data-ann-tucked-composer] [data-composer-card] > :is([data-composer-input], :has([data-composer-input])){
-  max-height:0!important;min-height:0!important;padding-block:0!important;overflow:hidden!important;
+/* The floating composer is one rounded box: the draft, attach (+) and send/stop.
+   Reading the preview steps it down: first a slim toolbar bar, then the corner icon. */
+[data-ann-expanded-composer] .GRgSLq_root{padding-bottom:0}
+[data-ann-expanded-composer] .GRgSLq_card[data-composer-card]{
+  --ann-bar:36px;--ann-end-space:48px;
+  margin-bottom:var(--ann-bar);padding:8px 0;gap:0;border-radius:24px;min-height:48px;
+  transition:margin-bottom 170ms cubic-bezier(.25,.7,.3,1),padding 170ms cubic-bezier(.25,.7,.3,1),min-height 170ms cubic-bezier(.25,.7,.3,1),border-radius 170ms ease;
 }
+[data-ann-expanded-composer] .GRgSLq_card[data-composer-card]:has(.GRgSLq_primary:not([aria-busy])):has(.GRgSLq_primary[aria-busy]){--ann-end-space:84px}
+[data-ann-expanded-composer] .GRgSLq_card > [data-input-scroll]{
+  display:block!important;margin:0 var(--ann-end-space) 0 48px;transition:none;
+}
+[data-ann-expanded-composer] .GRgSLq_input{min-height:32px;padding:4px 0}
+[data-ann-expanded-composer] .GRgSLq_placeholder{inset:4px 0 auto}
+[data-ann-expanded-composer] .GRgSLq_card .GRgSLq_row{
+  position:absolute;inset:100% 0 auto;height:var(--ann-bar);min-height:0;
+  box-sizing:border-box;flex-wrap:nowrap;padding:4px 6px;gap:6px;
+  transition:top 170ms cubic-bezier(.25,.7,.3,1);
+}
+/* Permission, model, microphone and activity readouts stay out of this compact box. */
+[data-ann-expanded-composer] .GRgSLq_tools > :not(.GRgSLq_add):not(:has(> .GRgSLq_add)),
+[data-ann-expanded-composer] .GRgSLq_trailing > :not(.GRgSLq_primary):not(:has(> .GRgSLq_primary)){display:none!important}
+[data-ann-expanded-composer] .GRgSLq_tools > :is(.GRgSLq_add,:has(> .GRgSLq_add)),
+[data-ann-expanded-composer] .GRgSLq_trailing > :is(.GRgSLq_primary,:has(> .GRgSLq_primary)){
+  position:absolute;top:-40px;width:32px;height:32px;display:grid;place-items:center;
+  transition:top 170ms cubic-bezier(.25,.7,.3,1);
+}
+[data-ann-expanded-composer] .GRgSLq_tools > :is(.GRgSLq_add,:has(> .GRgSLq_add)){left:8px}
+[data-ann-expanded-composer] .GRgSLq_trailing > :is(.GRgSLq_primary,:has(> .GRgSLq_primary)){right:8px}
+[data-ann-expanded-composer] .GRgSLq_trailing > :is(.GRgSLq_primary,:has(> .GRgSLq_primary)):has(~ .GRgSLq_primary, ~ * > .GRgSLq_primary){right:44px}
+[data-ann-expanded-composer] .GRgSLq_tools .GRgSLq_add,
+[data-ann-expanded-composer] .GRgSLq_trailing .GRgSLq_primary{
+  background:transparent;color:var(--dsw-alias-label-primary);
+}
+[data-ann-expanded-composer] .GRgSLq_tools .GRgSLq_add:is(:hover,:focus-visible,[aria-expanded=true]):not(:disabled){background:var(--dsw-alias-interactive-bg-hover)}
+[data-ann-expanded-composer] .GRgSLq_trailing .GRgSLq_primary:hover:not(:disabled){background:color-mix(in srgb,currentColor 11%,transparent)}
+[data-ann-expanded-composer] .GRgSLq_trailing .GRgSLq_primary:active:not(:disabled){background:color-mix(in srgb,currentColor 18%,transparent)}
+[data-ann-expanded-composer] .GRgSLq_trailing .GRgSLq_primary:focus-visible{outline:1.5px solid currentColor;outline-offset:2px}
+[data-ann-expanded-composer] .GRgSLq_trailing .GRgSLq_primary:disabled{color:var(--dsw-alias-label-tertiary)}
+[data-ann-expanded-composer] [data-composer-dock]{min-height:0;padding-top:0}
+[data-ann-expanded-composer] [data-composer-dock] .A6Bq1a_root{display:none!important}
+[data-ann-expanded-composer] [data-composer-dock]:not(:has(.ann-activity-dock:not([hidden]))){display:none!important}
+[data-composer-seat][data-ann-expanded-composer][data-ann-tucked-composer] [data-composer-card]{
+  margin-bottom:0;padding:0;min-height:36px;border-radius:18px;
+}
+[data-composer-seat][data-ann-expanded-composer][data-ann-tucked-composer] [data-composer-card] > [data-input-scroll]{
+  max-height:0;min-height:0;padding-block:0;overflow:hidden;opacity:0;
+}
+[data-composer-seat][data-ann-expanded-composer][data-ann-tucked-composer] [data-composer-card] .GRgSLq_row{top:0}
+[data-composer-seat][data-ann-expanded-composer][data-ann-tucked-composer] [data-composer-card] .GRgSLq_tools > :is(.GRgSLq_add,:has(> .GRgSLq_add)),
+[data-composer-seat][data-ann-expanded-composer][data-ann-tucked-composer] [data-composer-card] .GRgSLq_trailing > :is(.GRgSLq_primary,:has(> .GRgSLq_primary)){top:2px}
 @keyframes ann-composer-in{from{opacity:0;transform:translateY(8px) scale(.95)}}
 @keyframes ann-composer-out{to{opacity:0;transform:translateY(8px) scale(.95)}}
 @keyframes ann-restore-in{from{opacity:0;transform:scale(.8)}}
@@ -162,14 +210,18 @@ window.__ModuleLoader__.load({
   color:var(--dsw-alias-label-primary);background:var(--dsw-alias-bg-layer-2,var(--dsw-alias-bg-base));
   box-shadow:0 2px 8px #0003;
 }
+.ann-composer-restore:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
+.ann-composer-restore:hover{background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-layer-2))}
+.ann-composer-restore::before{content:'';width:16px;height:13px;box-sizing:border-box;border:1.5px solid currentColor;border-radius:5px 5px 5px 1px}
 @media (prefers-reduced-motion:reduce){
   [data-composer-seat][data-ann-expanded-composer],
   [data-composer-seat][data-ann-expanded-composer][data-ann-hiding-composer],
   .ann-composer-restore{animation:none}
+  [data-ann-expanded-composer] .GRgSLq_card[data-composer-card],
+  [data-ann-expanded-composer] .GRgSLq_row,
+  [data-ann-expanded-composer] .GRgSLq_tools > :is(.GRgSLq_add,:has(> .GRgSLq_add)),
+  [data-ann-expanded-composer] .GRgSLq_trailing > :is(.GRgSLq_primary,:has(> .GRgSLq_primary)){transition:none!important}
 }
-.ann-composer-restore:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:2px}
-.ann-composer-restore:hover{background:var(--dsw-alias-interactive-bg-hover-solid,var(--dsw-alias-bg-layer-2))}
-.ann-composer-restore::before{content:'';width:16px;height:13px;box-sizing:border-box;border:1.5px solid currentColor;border-radius:5px 5px 5px 1px}
 [data-conversation-content][data-ann-expanded-chat]{
   position:fixed;z-index:45;
   inset:var(--ann-frame-top) var(--ann-frame-right) var(--ann-frame-bottom) var(--ann-frame-left);
@@ -177,6 +229,8 @@ window.__ModuleLoader__.load({
   --dsh-conversation-column-width:calc(100vw - var(--ann-frame-left) - var(--ann-frame-right));
 }
 [data-ann-expanded-panel] [data-dockkit-host=dock] [data-dockkit-pane] > :is([data-dockkit-strip], :has(> [data-dockkit-strip])) + div{visibility:hidden;interactivity:inert}
+[data-ann-expanded-panel] [data-dockkit-host=float],
+[data-ann-expanded-panel] [data-dockkit-float]{visibility:hidden;interactivity:inert;pointer-events:none}
 [data-ann-expanded-panel] [data-dockkit-host=dock] [data-dockkit-tab][aria-selected=true]:not(:hover){background:transparent;color:var(--dsw-alias-label-secondary)}
 .ann-chat-tab{
   flex:0 1 auto;min-width:0;max-width:clamp(72px,20vw,210px);height:28px;
@@ -803,17 +857,27 @@ window.__ModuleLoader__.load({
       }
 
       React.useEffect(() => {
-        const frame = trigger.current?.closest('[data-textpreview-url]');
-        if (!frame) return;
-        const update = () => setAvailable(!!visualSurface(frame));
+        const root = trigger.current?.closest('[data-textpreview-state], [data-textpreview-url], [data-sidebar-right-panel]');
+        if (!root) return;
+        const update = () => {
+          const frame = trigger.current?.closest('[data-textpreview-url]');
+          setAvailable(!!(frame && visualSurface(frame)));
+        };
         const observer = new MutationObserver(update);
-        observer.observe(frame, { childList: true, subtree: true });
+        observer.observe(root, {
+          childList: true, subtree: true, attributes: true,
+          attributeFilter: ['data-textpreview-state', 'data-textpreview-url'],
+        });
         update();
         return () => observer.disconnect();
       }, [absolutePath]);
 
       React.useEffect(() => {
         if (!target) return;
+        const iframe = target.surface.matches('iframe');
+        const madeInert = iframe && !target.surface.hasAttribute('inert');
+        if (madeInert) target.surface.setAttribute('inert', '');
+        if (iframe && document.activeElement === target.surface) trigger.current?.focus({ preventScroll: true });
         const onKey = event => {
           if (event.key !== 'Escape') return;
           event.preventDefault();
@@ -824,6 +888,16 @@ window.__ModuleLoader__.load({
           if (event.target === document || event.target.contains?.(target.surface) || target.surface.contains(event.target)) close();
         };
         const onResize = () => close();
+        const onWheel = event => {
+          if (!iframe || event.target?.closest?.('.ann-change-form')) return;
+          const { left, top, width, height } = target.bounds;
+          if (event.clientX < left || event.clientX >= left + width
+            || event.clientY < top || event.clientY >= top + height) return;
+          close();
+        };
+        const onWindowBlur = () => {
+          if (iframe && document.activeElement === target.surface) close();
+        };
         const onPreviewChange = () => {
           if (target.frame.closest(HIDDEN_REGION) || visualSurface(target.frame) !== target.surface
             || target.frame.dataset.textpreviewUrl !== target.url
@@ -846,6 +920,8 @@ window.__ModuleLoader__.load({
         document.addEventListener('keydown', onKey, true);
         window.addEventListener('scroll', onScroll, true);
         window.addEventListener('resize', onResize);
+        window.addEventListener('wheel', onWheel, { capture: true, passive: true });
+        window.addEventListener('blur', onWindowBlur);
         target.surface.addEventListener('load', onResize, true);
         return () => {
           observer.disconnect();
@@ -853,6 +929,9 @@ window.__ModuleLoader__.load({
           document.removeEventListener('keydown', onKey, true);
           window.removeEventListener('scroll', onScroll, true);
           window.removeEventListener('resize', onResize);
+          window.removeEventListener('wheel', onWheel, true);
+          window.removeEventListener('blur', onWindowBlur);
+          if (madeInert) target.surface.removeAttribute('inert');
           target.surface.removeEventListener('load', onResize, true);
         };
       }, [target]);
@@ -1029,6 +1108,7 @@ window.__ModuleLoader__.load({
     const CHAT_MARK = 'data-ann-expanded-chat';
     const FRAME_EDGES = ['left', 'top', 'right', 'bottom'];
     const DOCK = '[data-dockkit-host="dock"]';
+    const PANE = '[data-dockkit-pane], [data-dockkit-float]';
     const NATIVE_TAB = DOCK + ' [data-dockkit-tab]';
     const HIDDEN_REGION = '[hidden], [inert], [aria-hidden="true"]';
     const TUCKED_MARK = 'data-ann-tucked-composer';
@@ -1198,7 +1278,7 @@ window.__ModuleLoader__.load({
           const collapsed = !chatSelected && minimized && !hiding;
           const icon = !chatSelected && (minimized || hiding);
           seat?.toggleAttribute(COMPOSER_MARK, floating);
-          seat?.toggleAttribute(TUCKED_MARK, floating && tucked && tuckClamp && !tuckAnimating);
+          seat?.toggleAttribute(TUCKED_MARK, floating && tucked && tuckClamp);
           seat?.toggleAttribute(MINIMIZED_MARK, collapsed);
           if (icon && conversation && restoreButton.parentElement !== conversation) conversation.append(restoreButton);
           if (!icon) restoreButton.remove();
@@ -1303,7 +1383,10 @@ window.__ModuleLoader__.load({
 
         function onSeatPointerDown(event) {
           if (!tucked || !seat?.contains(event.target)) return;
-          untuck(!event.target.closest?.(INTERACTIVE));
+          const refocus = !event.target.closest?.(INTERACTIVE);
+          // Keep the browser's mousedown default from blurring the editor we just refocused.
+          if (refocus) event.preventDefault();
+          untuck(refocus);
         }
 
         function onSeatFocusIn(event) {
@@ -1335,7 +1418,7 @@ window.__ModuleLoader__.load({
 
         function rememberPane(target) {
           if (!panel?.contains(target)) return;
-          const pane = target.closest?.('[data-dockkit-pane]');
+          const pane = target.closest?.(PANE);
           if (!pane || preferredPane === pane) return;
           preferredPane = pane;
           schedule();
@@ -1404,7 +1487,7 @@ window.__ModuleLoader__.load({
             return preview && !preview.closest(HIDDEN_REGION) && preview.getClientRects().length;
           });
           const activeAnchor = panel.contains(preferredPane) && !preferredPane.closest(HIDDEN_REGION)
-            ? anchors.find(anchor => anchor.closest('[data-dockkit-pane]') === preferredPane)
+            ? anchors.find(anchor => anchor.closest(PANE) === preferredPane)
             : anchors[0];
           const path = activityPath(previewPath(activeAnchor, activeAnchor?.dataset.annFileAnchor));
           if (path && seat.getAttribute(FILE_MARK) !== path) seat.setAttribute(FILE_MARK, path);

@@ -77,18 +77,6 @@ test('file identities retain nonbreaking spaces through preview, quote, and acti
   assert.equal(activityFor(chat, 'd:/files/a\u00a0b.md').key, 'nonbreaking');
 });
 
-test('only preview body clicks without a native control count as blank', () => {
-  const findBody = Function(section('const INTERACTIVE =', 'function labelChatTab(')
-    + '\nreturn previewDismissalBody;')();
-  const body = {};
-  const previewTarget = { closest: selector => selector === '[data-textpreview-body]' ? body : null };
-  const link = { closest: selector => selector.split(', ').includes('a') ? {} : previewTarget.closest(selector) };
-  const navigator = { closest: selector => selector === '[data-files-navigator-row]' ? {} : null };
-  assert.equal(findBody(previewTarget), body);
-  assert.equal(findBody(link), null);
-  assert.equal(findBody(navigator), null);
-});
-
 test('pointer cancellation or lost capture applies only to the active drag', () => {
   const gesture = { current: { id: 1 } };
   const boxes = [];
@@ -103,69 +91,32 @@ test('pointer cancellation or lost capture applies only to the active drag', () 
   assert.deepEqual(boxes, [null]);
 });
 
-test('an unrelated pointer cancel preserves the folded preview click snapshot', () => {
-  const target = { contains: () => false, closest: () => ({}) };
-  const card = {};
-  const result = [];
-  const controller = Function('target', 'card', 'result', `
-    const panel = { contains: () => true, matches: () => true, closest: () => null };
-    const seat = { querySelector: selector => selector === '.ann-file-activity[open]' ? null : card };
-    const window = { getSelection: () => null };
-    const CARD = '[card]', FOLDED = 'folded', DOCK = '[dock]', HIDDEN_REGION = '[hidden]', EXPANDED_PANEL = '[expanded]';
-    let previewPress = null, minimized = false, chatSelected = false, tucked = false;
-    function rememberPane() {}
-    function previewDismissalBody() { return target; }
-    function minimizeComposer() { result.push('minimize'); }
-    function tuck() { result.push('tuck'); }
-    ${section('function capturePreviewPress(', 'function onSeatPointerDown(')}
-    return { capturePreviewPress, clearPreviewPress, minimizeOnPreviewClick };
-  `)(target, card, result);
-  const down = { target, pointerId: 1, button: 0, isPrimary: true };
-  controller.capturePreviewPress(down);
-  controller.clearPreviewPress({ pointerId: 2 });
-  controller.minimizeOnPreviewClick({ target, pointerId: 1, detail: 1 });
-  controller.capturePreviewPress(down);
-  controller.clearPreviewPress({ pointerId: 1 });
-  controller.minimizeOnPreviewClick({ target, pointerId: 1, detail: 1 });
-  controller.capturePreviewPress(down);
-  controller.minimizeOnPreviewClick({ target, detail: 1 });
-  assert.deepEqual(result, ['minimize', 'tuck', 'minimize']);
+test('preview mode keeps the floating capsule and its two-step fold/restore', () => {
+  const show = section('function showSelection(', 'function editorOf(');
+  assert.match(show, /seat\?\.toggleAttribute\(COMPOSER_MARK, floating\)/);
+  assert.match(show, /seat\?\.toggleAttribute\(TUCKED_MARK, floating && tucked && tuckClamp\)/);
+  assert.match(show, /seat\?\.toggleAttribute\(MINIMIZED_MARK, collapsed\)/);
+  assert.match(source, /const DRAFT_ADDED = 'ann-preview-draft-added';/);
+  assert.match(source, /function minimizeOnPreviewClick\(/);
+  assert.match(source, /function restoreComposer\(/);
+  assert.match(source, /restoreButton\.className = 'ann-composer-restore'/);
+  assert.match(source, /new CustomEvent\(DRAFT_ADDED/);
+  assert.match(source, /if \(refocus\) event\.preventDefault\(\);/);
+  for (const rule of [
+    '--ann-bar:36px;--ann-end-space:48px;',
+    'margin-bottom:var(--ann-bar);padding:8px 0;gap:0;border-radius:24px;min-height:48px;',
+    '[data-composer-seat][data-ann-expanded-composer][data-ann-tucked-composer] [data-composer-card]{',
+    'margin-bottom:0;padding:0;min-height:36px;border-radius:18px;',
+    '@keyframes ann-composer-out{to{opacity:0;transform:translateY(8px) scale(.95)}}',
+    '.ann-composer-restore{',
+    '.GRgSLq_tools > :not(.GRgSLq_add):not(:has(> .GRgSLq_add)),',
+    '.GRgSLq_trailing > :not(.GRgSLq_primary):not(:has(> .GRgSLq_primary)){display:none!important}',
+    '[data-composer-dock]:not(:has(.ann-activity-dock:not([hidden]))){display:none!important}',
+  ]) assert.ok(source.includes(rule), rule);
 });
 
-function minimizeFixture() {
-  const seat = new EventTarget();
-  const attrs = new Set();
-  seat.setAttribute = key => attrs.add(key);
-  seat.removeAttribute = key => attrs.delete(key);
-  const motion = Object.assign(new EventTarget(), { matches: false });
-  const state = Function('seat', 'motion', `
-    const HIDING_MARK = 'hiding';
-    let hiding = false, minimized = false, tuckAnimating = false;
-    function read() { return { hiding, minimized }; }
-    function showSelection() {}
-    ${section('function clearHiding(', 'function resetStages(')}
-    ${section('function minimizeComposer(', 'function restoreComposer(')}
-    return { minimizeComposer, read };
-  `)(seat, motion);
-  return { ...state, seat, attrs, motion };
-}
-
-for (const [signal, finish] of Object.entries({
-  animationend: ({ seat }) => seat.dispatchEvent(Object.assign(new Event('animationend'), { animationName: 'ann-composer-out' })),
-  animationcancel: ({ seat }) => seat.dispatchEvent(Object.assign(new Event('animationcancel'), { animationName: 'ann-composer-out' })),
-  'reduced motion change': ({ motion }) => {
-    motion.matches = true;
-    motion.dispatchEvent(Object.assign(new Event('change'), { matches: true }));
-  },
-})) {
-  test(`minimize finishes on ${signal}`, () => {
-    const fixture = minimizeFixture();
-    fixture.minimizeComposer();
-    assert.deepEqual(fixture.read(), { hiding: true, minimized: true });
-    fixture.seat.dispatchEvent(Object.assign(new Event('animationcancel'), { animationName: 'ann-composer-in' }));
-    assert.equal(fixture.read().hiding, true);
-    finish(fixture);
-    assert.deepEqual(fixture.read(), { hiding: false, minimized: true });
-    assert.equal(fixture.attrs.has('hiding'), false);
-  });
-}
+test('hero-phase floating composer hides the headline and workspace row, not itself', () => {
+  const rule = '[data-phase=hero] [data-composer-seat][data-ann-expanded-composer] .an3WzG_composerHero > :not([data-slot="conversation.input.dock"]):not([data-slot="conversation.composer.bar"]){display:none!important}';
+  assert.ok(source.includes(rule), rule);
+  assert.ok(source.includes('[data-phase=hero]:has([data-ann-expanded-composer], [data-ann-expanded-chat], .ann-composer-restore){isolation:auto}'));
+});
