@@ -25,10 +25,11 @@ test('PDF positions use the visible canvas that overflows its wrapper', () => {
   assert.deepEqual(pdfLocations([{ ...canvas, visibility: 'hidden' }], selected), []);
 });
 
-const { previewPath, attributionOf, activityPath, latestFileInput, fileActivity } = Function('REQUEST_NODE',
+const { previewPath, attributionOf, activityPath, latestFileInput, fileActivity, isWebPreviewPath, fileAddress, requestFileAddress } = Function('REQUEST_NODE',
   section('function normalize(', 'function previewSelection(') + section('function previewPath(', 'function AnnotateAction(')
   + section('const requestHeader =', 'const ACTIVITY_SLOT =')
-  + '\nreturn {previewPath, attributionOf, activityPath, latestFileInput, fileActivity};')('test-request');
+  + section('function fileAddress(', 'function RequestCard(')
+  + '\nreturn {previewPath, attributionOf, activityPath, latestFileInput, fileActivity, isWebPreviewPath, fileAddress, requestFileAddress};')('test-request');
 
 function human(key, anchorSeq, step, path) {
   return { key, kind: 'steering', anchorSeq, location: { kind: 'step', turn: { turn: 1 }, step: { step } },
@@ -37,6 +38,11 @@ function human(key, anchorSeq, step, path) {
 
 function reply(key, anchorSeq, text) {
   return { key, kind: 'assistant-step', anchorSeq, data: { blocks: [{ kind: 'text', text }] } };
+}
+
+function tool(key, anchorSeq, callId, name = 'run_code') {
+  return { key, kind: 'tool-call', anchorSeq, location: { kind: 'step', turn: { turn: 1 }, step: { step: 1 } },
+    data: { root: { kind: 'tool-call', callId, name, phase: 'start' } } };
 }
 
 function chatOf(...items) {
@@ -75,6 +81,75 @@ test('file identities retain nonbreaking spaces through preview, quote, and acti
   const chat = chatOf(human('regular', 1, 1, regular), human('nonbreaking', 3, 2, nonbreaking));
   assert.equal(activityFor(chat, regular).key, 'regular');
   assert.equal(activityFor(chat, 'd:/files/a\u00a0b.md').key, 'nonbreaking');
+});
+
+test('web preview identities keep their attribution and activity lookup without becoming files', () => {
+  const url = 'https://example.com/docs?q=1#part';
+  assert.equal(previewPath(null, url), url);
+  assert.equal(attributionOf(null, url), `（文件：${url}）`);
+  assert.equal(activityFor(chatOf(human('url', 1, 1, url)), url).key, 'url');
+  assert.equal(isWebPreviewPath(url), true);
+  assert.equal(isWebPreviewPath('HTTPS://example.com/a b'), true);
+  assert.equal(isWebPreviewPath('https://'), true);
+  assert.equal(isWebPreviewPath('http://[invalid'), true);
+  assert.equal(requestFileAddress('session', url, true), null);
+  for (const path of ['D:\\Files\\https:\\report.md', 'file:///C:/report.md', 'javascript:alert(1)', 'https:\\server\\share', 'D:/http://notes.md']) {
+    assert.equal(isWebPreviewPath(path), false, path);
+  }
+});
+
+test('workspace file links keep their existing address and encoding', () => {
+  assert.equal(fileAddress('s 1', 'D:\\Files\\a #1.md'), 'dsh-resource://file/session/s%201/D:/Files/a%20%231.md');
+  assert.equal(requestFileAddress('s 1', 'D:\\Files\\a #1.md', true), fileAddress('s 1', 'D:\\Files\\a #1.md'));
+  assert.equal(requestFileAddress('s 1', 'D:\\Files\\a #1.md', false), null);
+  assert.equal(requestFileAddress('', 'D:\\Files\\a #1.md', true), null);
+});
+
+test('waiting covers a direct timed question and nested PTC questions', () => {
+  const path = 'D:/one.md';
+  const base = () => {
+    const chat = chatOf(human('request', 1, 1, path), tool('root', 2, 'call-root'));
+    chat.timeline.turns.get(1).status = 'open';
+    delete chat.timeline.turns.get(1).end;
+    return chat;
+  };
+  const chat = base();
+  const current = latestFileInput(chat, activityPath(path));
+  const direct = fileActivity(chat, path, current, null, [], { kind: 'question', callId: 'call-root' });
+  assert.equal(direct.state, 'waiting');
+  assert.equal(direct.question, 'call-root');
+
+  for (const callId of ['call-root:ptc:0', 'call-root:ptc:12:ptc:3']) {
+    const result = fileActivity(chat, path, current, null, [], { kind: 'question', callId });
+    assert.equal(result.state, 'waiting');
+    assert.equal(result.question, callId);
+  }
+  const unrelated = fileActivity(chat, path, current, null, [], { kind: 'question', callId: 'other-root:ptc:0' });
+  assert.equal(unrelated.state, 'running');
+  assert.equal(unrelated.question, undefined);
+  for (const callId of ['call-root', 'call-root:ptc:4']) {
+    const approval = fileActivity(chat, path, current, null, [], { kind: 'approval', callId });
+    assert.equal(approval.state, 'waiting');
+    assert.equal(approval.question, undefined);
+  }
+});
+
+test('a legacy blocking question reports waiting without offering an unavailable reveal key', () => {
+  const path = 'D:/one.md';
+  const open = chatOf(human('request', 1, 1, path));
+  open.timeline.turns.get(1).status = 'open';
+  delete open.timeline.turns.get(1).end;
+  const result = activityFor(open, path);
+  const current = latestFileInput(open, activityPath(path));
+  const legacy = fileActivity(open, path, current, null, [], { kind: 'question' });
+  assert.equal(legacy.state, 'waiting');
+  assert.equal(legacy.question, undefined);
+  assert.equal(result.state, 'running');
+
+  const closed = chatOf(human('request', 1, 1, path));
+  const done = fileActivity(closed, path, latestFileInput(closed, activityPath(path)), null, [], { kind: 'question' });
+  assert.equal(done.state, 'done');
+  assert.equal(done.question, undefined);
 });
 
 test('pointer cancellation or lost capture applies only to the active drag', () => {

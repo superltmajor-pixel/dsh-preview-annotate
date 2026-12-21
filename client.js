@@ -532,6 +532,11 @@ window.__ModuleLoader__.load({
 
     const requestHeader = /^(?<quoted>>[ \t]?)?请求修改 \[(?<id>[0-9a-f]{32})\][ \t]*\r?\n/gm;
     const requestFields = /^文件：([^\n]+)\n预览选区：左 -?\d+px，上 -?\d+px，宽 \d+px，高 \d+px（预览 \d+ × \d+px）\n(?:页面定位：[^\n]+\n)?(?:选中元素：[^\n]+\n)?修改要求：([\s\S]+)$/;
+
+    function isWebPreviewPath(path) {
+      return typeof path === 'string' && /^https?:\/\//i.test(path);
+    }
+
     const requestRule = {
       id: REQUEST_NODE,
       order: -20,
@@ -627,6 +632,16 @@ window.__ModuleLoader__.load({
       return latest;
     }
 
+    function ownsInteractionCall(callId, tools) {
+      if (!callId) return false;
+      return tools.some(tool => {
+        const root = tool?.callId;
+        if (typeof root !== 'string') return false;
+        return root === callId
+          || (callId.startsWith(root + ':ptc:') && /^(?::ptc:\d+)+$/.test(callId.slice(root.length)));
+      });
+    }
+
     function fileActivity(chat, path, current, inbox, submissions, interaction) {
       const node = current && (chat.nodes.get(current.node.key) ?? current.node);
       const queued = queuedFileInput(inbox, submissions, path, node?.data);
@@ -647,12 +662,17 @@ window.__ModuleLoader__.load({
       const replies = relevant.filter(entry => entry.kind === 'assistant-step').map(entry => entry.data.blocks
         .filter(block => block.kind === 'text').map(block => block.text).join('\n').trim()).filter(Boolean).slice(-2);
       const tools = relevant.filter(entry => entry.kind === 'tool-call').map(entry => entry.data.root);
-      const ownsInteraction = interaction?.callId && tools.some(tool => tool.callId === interaction.callId);
+      const ownsInteraction = ownsInteractionCall(interaction?.callId, tools);
+      const pendingQuestion = interaction?.kind === 'question';
+      // A legacy blocking question has no callId and therefore no reveal key. Its card is
+      // already owned by the native composer, so only the waiting status belongs here.
+      const unnamedQuestion = pendingQuestion && !interaction.callId;
       const reason = turn.end?.data.reason.kind;
       const state = cutoff !== Infinity ? 'superseded'
         : turn.status === 'closed' ? (reason === 'completed' ? 'done' : reason === 'error' ? 'error' : 'stopped')
-        : ownsInteraction ? 'waiting' : turn.status === 'open' ? 'running' : 'unknown';
-      const question = ownsInteraction && interaction.kind === 'question' ? interaction.callId : undefined;
+        : ownsInteraction || (unnamedQuestion && turn.status === 'open') ? 'waiting'
+          : turn.status === 'open' ? 'running' : 'unknown';
+      const question = pendingQuestion && ownsInteraction ? interaction.callId : undefined;
       const tool = state === 'running' && tools.findLast(item => ['start', 'preparing', 'update'].includes(item.phase));
       return { ...base, state, replies, tool: tool?.name, question };
     }
@@ -794,6 +814,12 @@ window.__ModuleLoader__.load({
       return 'dsh-resource://file/session/' + segment(sessionId) + '/' + normalized.split('/').map(segment).join('/');
     }
 
+    function requestFileAddress(sessionId, path, interactive) {
+      // Browser tabs are not document-preview entry points in DSH 0.3.0-rc.4. Never turn
+      // a web address carried by an old or forwarded request into a workspace file link.
+      return interactive && sessionId && !isWebPreviewPath(path) ? fileAddress(sessionId, path) : null;
+    }
+
     function RequestCard({ node, interactive, sessionId, openFile }) {
       const { thumbnailId, path, note } = node.data;
       const [image, setImage] = React.useState(null);
@@ -810,7 +836,7 @@ window.__ModuleLoader__.load({
         return () => { active = false; if (url) URL.revokeObjectURL(url); };
       }, [thumbnailId]);
       const name = path.split(/[\\/]/).pop() || path;
-      const address = interactive && sessionId ? fileAddress(sessionId, path) : null;
+      const address = requestFileAddress(sessionId, path, interactive);
       const url = image?.id === thumbnailId && failed !== thumbnailId ? image?.url : null;
       const file = address ? h('a', { className: 'ann-request-file', href: address, title: path,
         onClick: event => {
