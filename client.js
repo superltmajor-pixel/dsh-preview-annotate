@@ -1141,6 +1141,35 @@ window.__ModuleLoader__.load({
     const HIDING_MARK = 'data-ann-hiding-composer';
     const CARD = '[data-composer-card]';
     const EDITOR = '[data-composer-input]';
+    // ExpandedChat only lays out the fullscreen dock and its composer seat. Keep its
+    // body observer from scheduling a full document sync for unrelated DOM churn
+    // (streaming markdown, tool output, editor typing) in the transcript.
+    const LAYOUT_MUTATION = [
+      EXPANDED_PANEL, DOCK, '[data-dockkit-strip]', '[data-dockkit-tab]',
+      '[data-ann-file-anchor]', '[data-textpreview-url]',
+      '[data-conversation-content][data-conversation-session]', '[data-composer-seat]',
+    ].join(',');
+    const touchesLayout = node => node.nodeType === 1
+      && (node.matches(LAYOUT_MUTATION) || !!node.querySelector(LAYOUT_MUTATION));
+    function changesExpandedChatLayout(records) {
+      for (const record of records) {
+        if (record.type === 'attributes') return true;
+        const added = record.addedNodes;
+        const removed = record.removedNodes;
+        // The composer seat can live inside the conversation scroll. Everything
+        // else in that scroll is transcript content and cannot change our layout.
+        if (record.target.closest?.('[data-conversation-scroll]')) {
+          const seatAppeared = node => node.nodeType === 1
+            && (node.matches('[data-composer-seat]') || !!node.querySelector('[data-composer-seat]'));
+          for (let i = 0; i < added.length; i++) if (seatAppeared(added[i])) return true;
+          for (let i = 0; i < removed.length; i++) if (seatAppeared(removed[i])) return true;
+          continue;
+        }
+        for (let i = 0; i < added.length; i++) if (touchesLayout(added[i])) return true;
+        for (let i = 0; i < removed.length; i++) if (touchesLayout(removed[i])) return true;
+      }
+      return false;
+    }
     const FOLDED = 'data-minimalui-collapsed';
     const INTERACTIVE = 'button, a, input, textarea, select, [role="button"], [contenteditable="true"]';
     const PREVIEW_CONTROL = INTERACTIVE + ', summary, label, [role="link"], [role="menuitem"], [role="tab"], audio[controls], video[controls]';
@@ -1223,6 +1252,7 @@ window.__ModuleLoader__.load({
         const resize = new ResizeObserver(schedule);
         const mutations = new MutationObserver(records => {
           if (records.every(record => record.target.closest?.('.ann-activity-dock'))) return;
+          if (!changesExpandedChatLayout(records)) return;
           if (chatSelected && records.some(record =>
             record.attributeName === 'data-sidebar-right-flash'
             && panel?.contains(record.target)

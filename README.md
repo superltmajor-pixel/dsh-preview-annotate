@@ -1,6 +1,10 @@
 # dsh-preview-annotate（侧栏文件批注）
 
-当前版本 0.3.12，支持 DeepSeek Harness 0.2.2-rc.5 与 0.3.0-rc.4。
+[![npm](https://img.shields.io/npm/v/dsh-preview-annotate?color=2b7fff&label=npm)](https://www.npmjs.com/package/dsh-preview-annotate) · [English](https://github.com/superltmajor-pixel/dsh-preview-annotate/blob/main/README.en.md)
+
+在 DeepSeek Harness 右侧栏预览文件时，选中文字或框出要修改的区域，直接把要求加入当前会话草稿。
+
+在插件管理器中通过 npm 安装 `dsh-preview-annotate`。如果升级 DSH 到 0.3.0-rc.5 后插件显示异常，请更新到 0.3.13 或更高版本并重新启用。0.3.13 声明的兼容范围为 `0.2.2-rc.5 || ^0.3.0-rc.4`。
 
 - **引用文本**：在侧栏文件预览中选中文字，点击选区旁的「引用文本」。草稿只显示选中的原文，发送时引用会一并携带文件出处。
 - **请求修改**：在含图片、图标等视觉元素的文件预览中，点击工具栏的「请求修改」，单击元素或拖动框选，填写修改要求后点「加入草稿」。原生输入框会显示文件名与修改要求的摘要。手动发送后，聊天卡片对工作区文件显示可打开预览的链接，并显示选区缩略图及修改要求。模型仍能读取文件路径、选区坐标、预览尺寸和可用的页码、元素标记。
@@ -41,3 +45,5 @@
 | `index.js` | 宿主端入口 |
 | `cordis.patch.yml` | 将插件加入配置 |
 | `icon.svg` | 插件列表图标 |
+
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)

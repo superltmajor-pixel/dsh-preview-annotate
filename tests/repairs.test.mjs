@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 
+test('keep the legacy release and accept subsequent DSH 0.3.x releases', () => {
+  const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+  assert.equal(manifest.engines.dsh, '0.2.2-rc.5 || ^0.3.0-rc.4');
+});
+
 const plugin = new URL('../client.js', import.meta.url);
 const source = readFileSync(plugin, 'utf8');
 function section(start, end) {

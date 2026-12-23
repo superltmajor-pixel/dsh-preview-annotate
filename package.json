@@ -1,6 +1,6 @@
 {
   "name": "dsh-preview-annotate",
-  "version": "0.3.12",
+  "version": "0.3.13",
   "type": "module",
   "description": "Quote text, request visual edits, and follow the latest file request from the DeepSeek Harness sidebar preview.",
   "exports": {
@@ -56,7 +56,7 @@
     "dsh"
   ],
   "engines": {
-    "dsh": "0.2.2-rc.5 || 0.3.0-rc.4"
+    "dsh": "0.2.2-rc.5 || ^0.3.0-rc.4"
   },
   "publishConfig": {
     "access": "public",
