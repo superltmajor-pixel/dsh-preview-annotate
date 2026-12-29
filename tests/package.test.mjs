@@ -9,6 +9,8 @@ const manifest = JSON.parse(read('package.json'));
 
 test('the public bundle, loader patch and browser factory use the same identity', () => {
   assert.equal(manifest.name, 'dsh-preview-annotate');
+  assert.equal(manifest.license, 'SEE LICENSE IN LICENSE');
+  assert.match(read('LICENSE'), /MIT \+ NO CLAUDE License \(MITNC-1\.0\)/);
   assert.equal(manifest.private, undefined);
   assert.equal(typeof apply, 'function');
   const patch = read(manifest.dsh.bundle.patch);

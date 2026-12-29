@@ -304,18 +304,29 @@ window.__ModuleLoader__.load({
       return absolutePath || anchor?.closest('[data-textpreview-url]')?.querySelector('[data-textpreview-path]')?.textContent || '';
     }
 
-    function attributionOf(anchor, absolutePath) {
+    function attributionOf(anchor, absolutePath, hostId) {
       const path = previewPath(anchor, absolutePath);
-      return path ? '（文件：' + path + '）' : '';
+      return path ? `（文件：${path}）` + (hostId ? `\n（主机：${hostId}）` : '') : '';
     }
 
-    function AnnotateAction({ absolutePath, inputActions }) {
+    function quoteSource(anchor, sessionId, absolutePath, hostId) {
+      const frame = anchor?.closest('[data-textpreview-url]');
+      if (!anchor?.isConnected || !frame || frame.closest(HIDDEN_REGION)) return null;
+      const owner = frame.closest('[data-sidebar-right-session]')?.dataset.sidebarRightSession;
+      if (owner != null && owner !== sessionId) return null;
+      return JSON.stringify([sessionId, hostId, previewPath(anchor, absolutePath), frame.dataset.textpreviewUrl]);
+    }
+
+    function AnnotateAction({ absolutePath, hostId, inputActions, sessionId }) {
       const anchor = React.useRef(null);
       const action = React.useRef(null);
       const [quote, setQuote] = React.useState(null);
       const [notice, setNotice] = React.useState(null);
 
-      React.useEffect(() => {
+      React.useLayoutEffect(() => {
+        // RC2 can reuse the toolbar while a different document loads in the same tab.
+        setQuote(null);
+        setNotice(null);
         let frame = 0;
         let selecting = false;
         const doc = window.document;
@@ -323,7 +334,10 @@ window.__ModuleLoader__.load({
           if (selecting || frame) return;
           frame = window.requestAnimationFrame(() => {
             frame = 0;
-            if (!selecting) setQuote(previewSelection(anchor.current, window));
+            if (selecting) return;
+            const source = quoteSource(anchor.current, sessionId, absolutePath, hostId);
+            const selected = source && previewSelection(anchor.current, window);
+            setQuote(selected ? { ...selected, source } : null);
           });
         };
         const onPointerDown = event => {
@@ -360,7 +374,7 @@ window.__ModuleLoader__.load({
           window.removeEventListener('scroll', schedule, true);
           window.removeEventListener('resize', schedule);
         };
-      }, []);
+      }, [sessionId, absolutePath, hostId]);
 
       React.useEffect(() => {
         if (!notice) return;
@@ -371,7 +385,11 @@ window.__ModuleLoader__.load({
       async function insert() {
         if (!quote) return;
         const from = anchor.current;
-        const attribution = attributionOf(from, absolutePath);
+        if (quote.source !== quoteSource(from, sessionId, absolutePath, hostId)) {
+          setQuote(null);
+          return;
+        }
+        const attribution = attributionOf(from, absolutePath, hostId);
         const text = attribution ? quote.text + '\n\n' + attribution : quote.text;
         const summary = attribution ? { label: '', title: '', body: quote.text } : undefined;
         const notify = text => setNotice({ text, top: quote.top, left: quote.left });
@@ -399,7 +417,7 @@ window.__ModuleLoader__.load({
       }
 
       return h(React.Fragment, null,
-        h('span', { ref: anchor, hidden: true, 'data-ann-file-anchor': absolutePath ?? '' }),
+        h('span', { ref: anchor, hidden: true, 'data-ann-file-anchor': absolutePath ?? '', 'data-ann-host': hostId }),
         quote && h('button', {
           ref: action,
           type: 'button',
@@ -531,7 +549,7 @@ window.__ModuleLoader__.load({
     }
 
     const requestHeader = /^(?<quoted>>[ \t]?)?请求修改 \[(?<id>[0-9a-f]{32})\][ \t]*\r?\n/gm;
-    const requestFields = /^文件：([^\n]+)\n预览选区：左 -?\d+px，上 -?\d+px，宽 \d+px，高 \d+px（预览 \d+ × \d+px）\n(?:页面定位：[^\n]+\n)?(?:选中元素：[^\n]+\n)?修改要求：([\s\S]+)$/;
+    const requestFields = /^文件：(?<path>[^\n]+)\n(?:主机：(?<hostId>[^\n]+)\n)?预览选区：左 -?\d+px，上 -?\d+px，宽 \d+px，高 \d+px（预览 \d+ × \d+px）\n(?:页面定位：[^\n]+\n)?(?:选中元素：[^\n]+\n)?修改要求：(?<note>[\s\S]+)$/;
 
     function isWebPreviewPath(path) {
       return typeof path === 'string' && /^https?:\/\//i.test(path);
@@ -555,7 +573,7 @@ window.__ModuleLoader__.load({
           const body = quoted ? lines.map(line => line.replace(/^>[ \t]?/, '')) : lines;
           const fields = requestFields.exec(body.join('\n'));
           if (fields) return { id: REQUEST_NODE, start: header.index, end: closing.lastIndex,
-            data: { thumbnailId: id, path: fields[1], note: fields[2] } };
+            data: { thumbnailId: id, ...fields.groups } };
         }
         // Earlier releases emitted a single unframed request. Only interpret that exact message shape.
         const legacy = /^(?:\r?\n)?请求修改\r?\n/.exec(text);
@@ -563,13 +581,14 @@ window.__ModuleLoader__.load({
         const start = legacy[0].indexOf('请求修改');
         if (from > start) return undefined;
         const fields = requestFields.exec(text.slice(legacy[0].length).replaceAll('\r\n', '\n').trimEnd());
-        if (fields) return { id: REQUEST_NODE, start, end: text.length, data: { path: fields[1], note: fields[2] } };
+        if (fields) return { id: REQUEST_NODE, start, end: text.length, data: { ...fields.groups } };
       },
     };
 
-    function activityPath(path) {
+    function activityPath(path, hostId) {
       const clean = (path ?? '').replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
-      return /^(?:[a-z]:\/|\/\/)/i.test(clean) ? clean.toLowerCase() : clean;
+      const normalized = /^(?:[a-z]:\/|\/\/)/i.test(clean) ? clean.toLowerCase() : clean;
+      return hostId && normalized ? JSON.stringify([hostId, normalized]) : normalized;
     }
 
     function activityText(content) {
@@ -590,8 +609,10 @@ window.__ModuleLoader__.load({
       const note = normalize(ordinary.replace(quoted, ''));
       for (const block of ordinary.matchAll(quoted)) {
         const lines = block[0].trimEnd().split(/\r?\n/).map(line => line.replace(/^>[ \t]?/, ''));
+        const hostId = /^（主机：(.+)）$/.exec(lines.at(-1))?.[1];
+        if (hostId) lines.pop();
         const path = /^（文件：(.+)）$/.exec(lines.pop())?.[1];
-        if (path) requests.push({ path, note: note || normalize(lines.join('\n')), offset: block.index });
+        if (path) requests.push({ path, hostId, note: note || normalize(lines.join('\n')), offset: block.index });
       }
       return requests.sort((left, right) => left.offset - right.offset);
     }
@@ -600,12 +621,21 @@ window.__ModuleLoader__.load({
       return node?.kind === 'user' || node?.kind === 'steering';
     }
 
+    // Keep the latest message as one unit, including every region it targets in this file.
+    function requestForFile(content, path) {
+      const requests = fileRequests(activityText(content)).filter(item => activityPath(item.path, item.hostId) === path);
+      if (!requests.length) return;
+      const notes = requests.map(item => item.note);
+      if (notes.length === 1) return { note: notes[0] };
+      return { note: notes.map((note, index) => `${index + 1}. ${note}`).join('\n'), summary: `(${notes.length}) ${notes[0]}` };
+    }
+
     function latestFileInput(chat, path) {
       let latest;
       for (const key of chat.order) {
         const node = chat.nodes.get(key);
         if (!isHumanInput(node) || (latest && node.anchorSeq < latest.node.anchorSeq)) continue;
-        const request = fileRequests(activityText(node.data.content)).findLast(item => activityPath(item.path) === path);
+        const request = requestForFile(node.data.content, path);
         if (request) latest = { node, request };
       }
       return latest;
@@ -617,7 +647,7 @@ window.__ModuleLoader__.load({
       let latest;
       function consider(content, id, time) {
         if (id === rpcId || (time != null && time < (latest?.time ?? since))) return;
-        const request = fileRequests(activityText(content)).findLast(item => activityPath(item.path) === path);
+        const request = requestForFile(content, path);
         if (request) latest = { request, id, time };
       }
       // The durable inbox exposes lane order but no timestamps. New local submissions do have a time.
@@ -645,13 +675,13 @@ window.__ModuleLoader__.load({
     function fileActivity(chat, path, current, inbox, submissions, interaction) {
       const node = current && (chat.nodes.get(current.node.key) ?? current.node);
       const queued = queuedFileInput(inbox, submissions, path, node?.data);
-      if (queued) return { key: queued.id, note: queued.request.note, state: 'queued' };
+      if (queued) return { key: queued.id, ...queued.request, state: 'queued' };
       if (!node) return null;
       const { request } = current;
       const turnId = node.location?.turn?.turn;
       const turn = chat.timeline.turns.get(turnId);
       const key = node.data.source?.rpcId ?? node.key;
-      const base = { key, note: request.note };
+      const base = { key, ...request };
       if (!turn) return { ...base, state: 'queued' };
       const nodes = chat.locations.getTurn(turnId).map(key => chat.nodes.get(key));
       const step = node.location?.step?.step;
@@ -687,11 +717,17 @@ window.__ModuleLoader__.load({
         queued: '排队中', running: '执行中', waiting: '等待你回应', done: '已完成', error: '执行失败',
         stopped: '已结束', superseded: '已转到其他请求', unknown: '状态未更新',
         progress: '最新进展', result: '回复', earlier: '此前进展', tool: '正在使用工具', question: '查看问题',
+        resume: '继续批注', reselect: '修改要求已保留，请重新框选', saving: '正在加入草稿…',
+        retry: '当前无法写入草稿，请稍后重试。',
+        retryRegion: '写入失败，请重新框选',
       },
       en: {
         queued: 'Queued', running: 'Running', waiting: 'Waiting for you', done: 'Completed', error: 'Failed',
         stopped: 'Ended', superseded: 'Moved to another request', unknown: 'Status unavailable',
         progress: 'Latest progress', result: 'Reply', earlier: 'Earlier progress', tool: 'Using tool', question: 'View question',
+        resume: 'Resume annotation', reselect: 'Your note is saved. Select the region again.', saving: 'Adding to draft…',
+        retry: 'Unable to add to the draft. Please try again.',
+        retryRegion: 'Draft failed. Reselect region',
       },
     };
 
@@ -793,7 +829,7 @@ window.__ModuleLoader__.load({
           event.currentTarget.querySelector('summary')?.focus({ preventScroll: true });
         },
       }, h('summary', null, h('span', { className: 'ann-activity-state', 'aria-live': 'polite' }, heading),
-        h('span', { className: 'ann-activity-note' }, activity.note)),
+        h('span', { className: 'ann-activity-note' }, activity.summary ?? activity.note)),
       h('div', { className: 'ann-activity-body' },
         h('p', { className: 'ann-activity-request' }, activity.note),
         questionPanels && h('button', { type: 'button', className: 'ann-activity-question',
@@ -808,20 +844,21 @@ window.__ModuleLoader__.load({
           h(ActivityProse, { text: earlier }))));
     }
 
-    function fileAddress(sessionId, path) {
+    function fileAddress(sessionId, path, hostId) {
       const segment = value => encodeURIComponent(value).replace(/%3A/gi, ':');
       const normalized = path.replace(/\\/g, '/').replace(/^(?:\.\/)+/, '');
-      return 'dsh-resource://file/session/' + segment(sessionId) + '/' + normalized.split('/').map(segment).join('/');
+      const query = hostId ? '?host=' + encodeURIComponent(hostId) : '';
+      return 'dsh-resource://file/session/' + segment(sessionId) + '/' + normalized.split('/').map(segment).join('/') + query;
     }
 
-    function requestFileAddress(sessionId, path, interactive) {
+    function requestFileAddress(sessionId, path, interactive, hostId) {
       // Browser tabs are not document-preview entry points in DSH 0.3.0-rc.4. Never turn
       // a web address carried by an old or forwarded request into a workspace file link.
-      return interactive && sessionId && !isWebPreviewPath(path) ? fileAddress(sessionId, path) : null;
+      return interactive && sessionId && !isWebPreviewPath(path) ? fileAddress(sessionId, path, hostId) : null;
     }
 
     function RequestCard({ node, interactive, sessionId, openFile }) {
-      const { thumbnailId, path, note } = node.data;
+      const { thumbnailId, path, hostId, note } = node.data;
       const [image, setImage] = React.useState(null);
       const [failed, setFailed] = React.useState(null);
       const [failedPath, setFailedPath] = React.useState(null);
@@ -836,9 +873,9 @@ window.__ModuleLoader__.load({
         return () => { active = false; if (url) URL.revokeObjectURL(url); };
       }, [thumbnailId]);
       const name = path.split(/[\\/]/).pop() || path;
-      const address = requestFileAddress(sessionId, path, interactive);
+      const address = requestFileAddress(sessionId, path, interactive, hostId);
       const url = image?.id === thumbnailId && failed !== thumbnailId ? image?.url : null;
-      const file = address ? h('a', { className: 'ann-request-file', href: address, title: path,
+      const file = address ? h('a', { className: 'ann-request-file', href: address, title: hostId ? `${hostId} · ${path}` : path,
         onClick: event => {
           event.preventDefault();
           event.stopPropagation();
@@ -858,11 +895,29 @@ window.__ModuleLoader__.load({
         h('span', { className: 'ann-request-note' }, note));
     }
 
-    function RequestChange({ absolutePath, inputActions }) {
+    // Only unfinished text survives a preview remount. Coordinates always require a fresh selection.
+    const unfinishedNotes = new Map();
+
+    function noteKey(sessionId, path, hostId) {
+      return JSON.stringify([sessionId, hostId, path]);
+    }
+
+    function currentPreview(anchor, target, sessionId, absolutePath, hostId) {
+      const frame = anchor?.closest('[data-textpreview-url]');
+      const owner = frame?.closest('[data-sidebar-right-session]')?.dataset.sidebarRightSession;
+      return !!anchor?.isConnected && frame === target.frame && !frame.closest(HIDDEN_REGION)
+        && (owner == null || owner === sessionId) && frame.dataset.textpreviewUrl === target.url
+        && noteKey(sessionId, previewPath(anchor, absolutePath), hostId) === target.key
+        && getComputedStyle(target.surface).visibility === 'visible' && !!target.surface.getClientRects().length;
+    }
+
+    function RequestChange({ absolutePath, hostId, inputActions, sessionId, t }) {
       const trigger = React.useRef(null);
       const gesture = React.useRef(null);
       const pending = React.useRef(null);
+      const label = key => t ? t(key) : activityCopy.zh[key];
       const [available, setAvailable] = React.useState(false);
+      const [resume, setResume] = React.useState(false);
       const [saving, setSaving] = React.useState(false);
       const [target, setTarget] = React.useState(null);
       const [box, setBox] = React.useState(null);
@@ -870,7 +925,19 @@ window.__ModuleLoader__.load({
       const [note, setNote] = React.useState('');
       const [error, setError] = React.useState('');
 
+      function updateNote(value) {
+        if (value) unfinishedNotes.set(target.key, value);
+        else unfinishedNotes.delete(target.key);
+        setNote(value);
+      }
+
+      function refreshResume() {
+        setResume(unfinishedNotes.has(noteKey(sessionId, previewPath(trigger.current, absolutePath), hostId)));
+      }
+
       function close(refocus = false) {
+        // An explicit cancel discards the note, except while a write is still pending.
+        if (refocus && !pending.current) unfinishedNotes.delete(target.key);
         gesture.current = null;
         pending.current = null;
         setSaving(false);
@@ -879,7 +946,15 @@ window.__ModuleLoader__.load({
         setSelection(null);
         setNote('');
         setError('');
+        refreshResume();
         if (refocus) trigger.current?.focus({ preventScroll: true });
+      }
+
+      function invalidateRegion() {
+        // A submitted request owns its original coordinates and crop, even if the page moves.
+        if (!pending.current) return close();
+        pending.current.moved = true;
+        setBox(null);
       }
 
       React.useEffect(() => {
@@ -888,6 +963,7 @@ window.__ModuleLoader__.load({
         const update = () => {
           const frame = trigger.current?.closest('[data-textpreview-url]');
           setAvailable(!!(frame && visualSurface(frame)));
+          refreshResume();
         };
         const observer = new MutationObserver(update);
         observer.observe(root, {
@@ -896,7 +972,7 @@ window.__ModuleLoader__.load({
         });
         update();
         return () => observer.disconnect();
-      }, [absolutePath]);
+      }, [sessionId, absolutePath, hostId]);
 
       React.useEffect(() => {
         if (!target) return;
@@ -905,30 +981,28 @@ window.__ModuleLoader__.load({
         if (madeInert) target.surface.setAttribute('inert', '');
         if (iframe && document.activeElement === target.surface) trigger.current?.focus({ preventScroll: true });
         const onKey = event => {
-          if (event.key !== 'Escape') return;
+          if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
           event.preventDefault();
           event.stopPropagation();
-          close(true);
+          if (!pending.current) close(true);
         };
         const onScroll = event => {
-          if (event.target === document || event.target.contains?.(target.surface) || target.surface.contains(event.target)) close();
+          if (event.target === document || event.target.contains?.(target.surface) || target.surface.contains(event.target)) invalidateRegion();
         };
-        const onResize = () => close();
+        const onResize = invalidateRegion;
         const onWheel = event => {
           if (!iframe || event.target?.closest?.('.ann-change-form')) return;
           const { left, top, width, height } = target.bounds;
           if (event.clientX < left || event.clientX >= left + width
             || event.clientY < top || event.clientY >= top + height) return;
-          close();
+          invalidateRegion();
         };
         const onWindowBlur = () => {
-          if (iframe && document.activeElement === target.surface) close();
+          if (iframe && document.activeElement === target.surface) invalidateRegion();
         };
         const onPreviewChange = () => {
-          if (target.frame.closest(HIDDEN_REGION) || visualSurface(target.frame) !== target.surface
-            || target.frame.dataset.textpreviewUrl !== target.url
-            || getComputedStyle(target.surface).visibility !== 'visible'
-            || !target.surface.getClientRects().length) close();
+          if (!currentPreview(trigger.current, target, sessionId, absolutePath, hostId)
+            || visualSurface(target.frame) !== target.surface) close();
         };
         const observer = new MutationObserver(onPreviewChange);
         observer.observe(target.frame, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-textpreview-url'] });
@@ -940,7 +1014,7 @@ window.__ModuleLoader__.load({
         }
         const resize = new ResizeObserver(() => {
           const bounds = visibleBounds(target.surface);
-          if (Object.keys(bounds).some(key => bounds[key] !== target.bounds[key])) close();
+          if (Object.keys(bounds).some(key => bounds[key] !== target.bounds[key])) invalidateRegion();
         });
         resize.observe(target.surface);
         document.addEventListener('keydown', onKey, true);
@@ -962,10 +1036,15 @@ window.__ModuleLoader__.load({
         };
       }, [target]);
 
-      React.useEffect(() => { close(); return () => { pending.current = null; }; }, [absolutePath]);
+      // Invalidate the old writer during commit, before any asynchronous continuation can run.
+      React.useLayoutEffect(() => {
+        close();
+        return () => { pending.current = null; };
+      }, [sessionId, absolutePath, hostId]);
 
       function start() {
-        if (target) return close(true);
+        if (pending.current) return;
+        if (target) return close();
         const frame = trigger.current?.closest('[data-textpreview-url]');
         const surface = visualSurface(frame);
         if (!surface) return;
@@ -973,7 +1052,11 @@ window.__ModuleLoader__.load({
         if (bounds.width < 8 || bounds.height < 8) return;
         const previous = window.getSelection();
         if (previous?.anchorNode && frame.contains(previous.anchorNode)) previous.removeAllRanges();
-        setTarget({ frame, surface, bounds, url: frame.dataset.textpreviewUrl });
+        const path = previewPath(trigger.current, absolutePath);
+        const key = noteKey(sessionId, path, hostId);
+        setError('');
+        setNote(unfinishedNotes.get(key) ?? '');
+        setTarget({ frame, surface, bounds, url: frame.dataset.textpreviewUrl, path, key });
       }
 
       function point(event) {
@@ -1045,34 +1128,36 @@ window.__ModuleLoader__.load({
 
       async function submit(event) {
         event.preventDefault();
-        if (pending.current || !note.trim() || !selection || visualSurface(target.frame) !== target.surface
-          || target.frame.dataset.textpreviewUrl !== target.url) return;
+        if (pending.current || !note.trim() || !selection) return;
+        const active = () => currentPreview(trigger.current, target, sessionId, absolutePath, hostId)
+          && visualSurface(target.frame) === target.surface;
+        if (!active()) return close();
         const { x, y, width, height, viewport, labels, pages, id, thumbnail } = selection;
-        const path = previewPath(trigger.current, absolutePath);
+        const path = target.path;
         const text = [
           `请求修改 [${id}]`,
           '文件：' + path,
+          ...(hostId ? ['主机：' + hostId] : []),
           `预览选区：左 ${x}px，上 ${y}px，宽 ${width}px，高 ${height}px（预览 ${viewport.join(' × ')}px）`,
           ...(pages.length ? ['页面定位：' + pages.join('；')] : []),
           ...(labels.length ? ['选中元素：' + labels.join('、')] : []),
           '修改要求：' + note.trim(),
           `请求修改结束 [${id}]`,
         ].join('\n');
-        pending.current = selection;
+        const write = { moved: false };
+        pending.current = write;
         setSaving(true);
         setError('');
         let saved = false, inserted = false;
         try {
-          const span = inputActions?.captureInsertion?.();
+          const captured = inputActions?.captureInsertion?.();
+          const span = captured && { ...captured };
           const blob = await thumbnail;
-          if (blob && span && pending.current === selection) {
+          if (blob && span && pending.current === write && active()) {
             saved = await thumbnailRequest('readwrite', store => store.put(blob, id)).then(() => true, () => false);
           }
-          if (pending.current !== selection) return;
-          if (!trigger.current?.isConnected || target.frame.dataset.textpreviewUrl !== target.url) {
-            close();
-            return;
-          }
+          if (pending.current !== write) return;
+          if (!active()) return close();
           const current = inputActions?.captureInsertion?.();
           if (span && current && span.draftRev === current.draftRev
             && span.start === current.start && span.end === current.end) {
@@ -1082,17 +1167,19 @@ window.__ModuleLoader__.load({
             });
           }
           if (inserted) {
-            trigger.current.dispatchEvent(new CustomEvent(DRAFT_ADDED, { bubbles: true, detail: { focus: true } }));
+            unfinishedNotes.delete(target.key);
             close();
+            trigger.current?.dispatchEvent(new CustomEvent(DRAFT_ADDED, { bubbles: true, detail: { focus: true } }));
           }
         } catch {
           // Keep the request available when the composer refuses a write.
         } finally {
           if (saved && !inserted) await thumbnailRequest('readwrite', store => store.delete(id)).catch(() => {});
-          if (pending.current === selection) {
+          if (pending.current === write) {
             pending.current = null;
             setSaving(false);
-            if (!inserted) setError('当前无法写入草稿，请稍后重试。');
+            if (write.moved) close();
+            if (!inserted) setError(label(write.moved ? 'retryRegion' : 'retry'));
           }
         }
       }
@@ -1100,17 +1187,18 @@ window.__ModuleLoader__.load({
       return h(React.Fragment, null,
         h('button', {
           ref: trigger, hidden: !available, type: 'button', className: 'ann-change-button',
-          onClick: start, 'aria-pressed': !!target,
-        }, '请求修改'),
+          onClick: start, 'aria-pressed': !!target, disabled: saving, 'aria-live': 'polite',
+          title: resume && !target ? label('reselect') : undefined,
+        }, saving ? label('saving') : resume && !target ? error || label('resume') : '请求修改'),
         target && !selection && h('div', {
           className: 'ann-change-layer', style: target.bounds,
           onPointerDown: beginDrag, onPointerMove: moveDrag, onPointerUp: endDrag,
           onPointerCancel: cancelDrag, onLostPointerCapture: cancelDrag,
-        }, h('span', { className: 'ann-change-hint', role: 'status' }, target.surface.matches('iframe')
+        }, h('span', { className: 'ann-change-hint', role: 'status' }, note ? label('reselect') : target.surface.matches('iframe')
           ? '拖动框选要修改的位置 · Esc 取消'
           : '单击选中元素，或拖动框选 · Esc 取消')),
         target && box && h('div', { className: 'ann-change-box', style: box, 'aria-hidden': true }),
-        target && selection && h('form', {
+        target && box && selection && h('form', {
           className: 'ann-change-form', onSubmit: submit,
           style: {
             left: Math.max(8, Math.min(box.left, window.innerWidth - 328)),
@@ -1120,7 +1208,7 @@ window.__ModuleLoader__.load({
           },
         },
         h('textarea', { autoFocus: true, 'aria-label': '修改要求', placeholder: '这里要怎么改？', maxLength: 4000,
-          value: note, readOnly: saving, onChange: event => setNote(event.target.value) }),
+          value: note, readOnly: saving, onChange: event => updateNote(event.target.value) }),
         error && h('span', { role: 'status' }, error),
         h('footer', null,
           h('button', { type: 'button', disabled: saving, onClick: () => { setSelection(null); setBox(null); setError(''); } }, '重新框选'),
@@ -1545,7 +1633,7 @@ window.__ModuleLoader__.load({
           const activeAnchor = panel.contains(preferredPane) && !preferredPane.closest(HIDDEN_REGION)
             ? anchors.find(anchor => anchor.closest(PANE) === preferredPane)
             : anchors[0];
-          const path = activityPath(previewPath(activeAnchor, activeAnchor?.dataset.annFileAnchor));
+          const path = activityPath(previewPath(activeAnchor, activeAnchor?.dataset.annFileAnchor), activeAnchor?.dataset.annHost);
           if (path && seat.getAttribute(FILE_MARK) !== path) seat.setAttribute(FILE_MARK, path);
           if (!path) seat.removeAttribute(FILE_MARK);
 
@@ -1571,7 +1659,7 @@ window.__ModuleLoader__.load({
           childList: true,
           attributes: true,
           attributeFilter: ['data-sidebar-right-open', 'data-sidebar-right-panel', 'data-sidebar-right-flash', 'data-content-phase',
-            'hidden', 'inert', 'aria-hidden', 'aria-selected', 'data-ann-file-anchor', 'data-textpreview-url'],
+            'hidden', 'inert', 'aria-hidden', 'aria-selected', 'data-ann-file-anchor', 'data-ann-host', 'data-textpreview-url'],
         });
         document.addEventListener(DRAFT_ADDED, onDraftAdded);
         document.addEventListener(REQUEST_OPENED, onRequestOpened);
@@ -1627,6 +1715,7 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'uiConversation', 'sidebarRight', 'locale'],
       apply(ctx) {
         ctx.effect(installStyle);
+        ctx.effect(() => () => unfinishedNotes.clear());
         for (const [language, copy] of Object.entries(activityCopy)) {
           ctx.effect(() => ctx.locale.register(ACTIVITY_NAMESPACE, language, copy));
         }
@@ -1647,6 +1736,7 @@ window.__ModuleLoader__.load({
         ctx.slots.inject(SLOT, () => ctx.slots.register({
           name: SLOT,
           id: 'local-annotate-request-change',
+          locale: ACTIVITY_NAMESPACE,
           order: -9,
         }, RequestChange));
         ctx.slots.inject('shell.overlay', () => ctx.slots.register({
